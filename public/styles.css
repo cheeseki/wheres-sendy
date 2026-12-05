@@ -487,66 +487,219 @@ html, body {
   color: #fff;
 }
 
-/* Problem Clusters Highlight Box */
-.clusters-card {
-  background: #fff9f2;
-  border: 1.5px solid #f5cba0;
+/* Organized Destination / Problem Group Cards */
+.org-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 14px;
-  margin-bottom: 14px;
+  overflow: hidden;
+  box-shadow: var(--shadow);
 }
 
-.clusters-card h3 {
-  margin: 0 0 3px;
-  font-size: 15px;
-  font-weight: 800;
-  color: #9c4a00;
-}
-
-.clusters-card > p {
-  margin: 0 0 10px;
-  font-size: 12px;
-  color: #7c5633;
-}
-
-.cluster-item {
-  background: #fff;
-  border: 1px solid #f0d7ba;
-  border-radius: 12px;
-  padding: 10px 12px;
-  margin-bottom: 8px;
-}
-
-.cluster-item:last-child {
-  margin-bottom: 0;
-}
-
-.cluster-top {
+.org-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 4px;
+  padding: 13px 15px;
+  background: var(--surface-soft);
+  border-bottom: 1px solid var(--border);
 }
 
-.cluster-problem {
-  font-size: 14.5px;
+.org-title {
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.org-count {
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--sendy-dark);
+  background: var(--sendy-soft);
+  padding: 3px 10px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.org-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.trip-row {
+  padding: 12px 15px;
+  border-bottom: 1px solid #f1ede6;
+}
+
+.trip-row:last-child {
+  border-bottom: none;
+}
+
+.trip-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+
+.trip-row-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.trip-row-name {
+  font-size: 15px;
   font-weight: 800;
   color: var(--text);
 }
 
-.cluster-date {
-  font-size: 11.5px;
+.trip-row-dates {
+  font-size: 12.5px;
   font-weight: 700;
-  color: #9c4a00;
-  background: #fef1e0;
-  padding: 2px 8px;
+  color: var(--text-muted);
+  background: var(--bg);
+  padding: 2px 9px;
   border-radius: 999px;
 }
 
-.cluster-members {
-  font-size: 12.5px;
+.trip-row-notes {
+  font-size: 13px;
   color: var(--text-muted);
+  margin: 5px 0 0;
+  white-space: pre-line;
+}
+
+.problem-row {
+  padding: 12px 15px;
+  border-bottom: 1px solid #f1ede6;
+}
+
+.problem-row:last-child {
+  border-bottom: none;
+}
+
+.problem-row.is-crew {
+  background: #fffaf3;
+}
+
+.problem-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.problem-row-name {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.problem-row.is-crew .problem-row-name {
+  color: #9c4a00;
+}
+
+.problem-row-count {
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.problem-row.is-crew .problem-row-count {
+  background: #fde8cd;
+  color: #9c4a00;
+}
+
+.climber-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.climber-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.climber-chip:hover {
+  border-color: var(--sendy);
+  background: var(--sendy-soft);
+}
+
+.climber-chip-time {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.org-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+  margin-top: 10px;
+}
+
+.icon-manage-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.icon-manage-btn:hover {
+  border-color: var(--sendy);
+  color: var(--sendy-dark);
+}
+
+.detail-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+  font-size: 14px;
+}
+
+.detail-kv-row {
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 9px 12px;
+}
+
+.detail-kv-label {
+  font-size: 11px;
+  font-weight: 750;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  margin-bottom: 2px;
 }
 
 /* Cards */

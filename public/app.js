@@ -265,6 +265,55 @@
     ).join('');
   }
 
+  // Client-side problem normalizer & fuzzy comparator (matches backend logic)
+  function normalizeProblemClient(name) {
+    let s = String(name || '').trim().toLowerCase();
+    s = s.replace(/\s+\(?(?:v\d{1,2}[+-]?|5\.\d{1,2}[a-d]?[+-]?|[5-9][abc]\+?)\)?$/i, '');
+    s = s.replace(/['’`".,!?()[\]]/g, '');
+    s = s.replace(/[-_/]+/g, ' ');
+    s = s.replace(/^(?:the|a|an)\s+/, '');
+    s = s.replace(/\s+/g, ' ').trim();
+    return { clean: s, spaceless: s.replace(/\s+/g, ''), tokens: s.split(' ').filter(Boolean) };
+  }
+
+  function levenshteinClient(a, b) {
+    if (!a.length) return b.length;
+    if (!b.length) return a.length;
+    if (Math.abs(a.length - b.length) > 3) return 99;
+    let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const curr = [i];
+      for (let j = 1; j <= b.length; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        curr.push(Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost));
+      }
+      prev = curr;
+    }
+    return prev[b.length];
+  }
+
+  function problemsSimilarClient(a, b) {
+    const na = normalizeProblemClient(a);
+    const nb = normalizeProblemClient(b);
+    if (!na.spaceless || !nb.spaceless) return false;
+    if (na.clean === nb.clean || na.spaceless === nb.spaceless) return true;
+    const minLen = Math.min(na.spaceless.length, nb.spaceless.length);
+    if (minLen >= 4 && (na.clean.includes(nb.clean) || nb.clean.includes(na.clean) || na.spaceless.includes(nb.spaceless) || nb.spaceless.includes(na.spaceless))) {
+      return true;
+    }
+    if (minLen >= 5) {
+      const dist = levenshteinClient(na.spaceless, nb.spaceless);
+      if (dist <= (minLen >= 8 ? 2 : 1)) return true;
+    }
+    if (na.tokens.length && nb.tokens.length) {
+      const setB = new Set(nb.tokens);
+      const inter = na.tokens.filter((tk) => setB.has(tk)).length;
+      const union = new Set([...na.tokens, ...nb.tokens]).size;
+      if (union > 0 && inter / union >= 0.6 && inter >= 1) return true;
+    }
+    return false;
+  }
+
   function renderGroupTrips() {
     state.tripFilterCrag = populateCragSelect(document.getElementById('tripFilterCrag'), state.groupTrips, state.tripFilterCrag);
 
@@ -292,36 +341,41 @@
       return;
     }
 
-    container.innerHTML = filtered.map((tr) => `
-      <article class="plan-card">
-        <div class="card-top">
-          <span class="climber-name">🧗 ${escapeHtml(tr.climber_name)}</span>
-          <span class="date-badge">📅 ${fmtShort(tr.start_date)} → ${fmtShort(tr.end_date)}</span>
+    // Organize trips by climbing destination (crag)
+    const byCrag = new Map();
+    filtered.forEach((tr) => {
+      const key = tr.crag.trim().toLowerCase();
+      if (!byCrag.has(key)) byCrag.set(key, { crag: tr.crag, trips: [] });
+      byCrag.get(key).trips.push(tr);
+    });
+    const sections = Array.from(byCrag.values()).sort(
+      (a, b) => b.trips.length - a.trips.length || a.crag.localeCompare(b.crag)
+    );
+
+    container.innerHTML = sections.map((sec) => `
+      <section class="org-card">
+        <div class="org-header">
+          <div class="org-title">⛰️ ${escapeHtml(sec.crag)}</div>
+          <span class="org-count">${escapeHtml(t('climberCount', { n: sec.trips.length }))}</span>
         </div>
-        <div class="badge-group" style="margin-bottom:6px;">
-          <span class="crag-badge">⛰️ ${escapeHtml(tr.crag)}</span>
+        <div class="org-rows">
+          ${sec.trips.map((tr) => `
+            <div class="trip-row">
+              <div class="trip-row-top">
+                <div class="trip-row-left">
+                  <span class="trip-row-name">${escapeHtml(tr.climber_name)}</span>
+                  <span class="trip-row-dates">${fmtShort(tr.start_date)} → ${fmtShort(tr.end_date)}</span>
+                </div>
+                <button type="button" class="icon-manage-btn" data-manage-trip="${escapeHtml(tr.id)}">🔑</button>
+              </div>
+              <div class="style-row" style="margin:4px 0 0;">${renderStylePills(tr.styles)}</div>
+              ${tr.notes ? `<p class="trip-row-notes">${escapeHtml(tr.notes)}</p>` : ''}
+            </div>
+          `).join('')}
         </div>
-        <div class="style-row">${renderStylePills(tr.styles)}</div>
-        ${tr.overlapping_names && tr.overlapping_names.length ? `
-          <div class="overlap-banner">👥 ${escapeHtml(t('overlapsWith', { names: tr.overlapping_names.join(', ') }))}</div>
-        ` : ''}
-        ${tr.notes ? `<p class="notes-text">${escapeHtml(tr.notes)}</p>` : ''}
-        ${tr.contact ? `
-          <div class="contact-row">
-            <span>${escapeHtml(t('contactLabel'))}: ${escapeHtml(tr.contact)}</span>
-            <button type="button" class="btn btn-sm btn-secondary" data-copy="${escapeHtml(tr.contact)}">${escapeHtml(t('copyContact'))}</button>
-          </div>
-        ` : ''}
-        <div class="card-footer">
-          <div class="group-tags-small">
-            ${(tr.group_codes || []).map((gc) => `<span class="group-tag-mini">🔒 ${escapeHtml(gc)}</span>`).join('')}
-          </div>
-          <button type="button" class="btn btn-sm btn-secondary" data-manage-trip="${escapeHtml(tr.id)}">🔑 ${escapeHtml(t('editAuthorBtn'))}</button>
-        </div>
-      </article>
+      </section>
     `).join('');
 
-    container.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', () => copyText(b.getAttribute('data-copy'))));
     container.querySelectorAll('[data-manage-trip]').forEach((b) => {
       b.addEventListener('click', () => {
         const item = state.groupTrips.find((x) => x.id === b.getAttribute('data-manage-trip'));
@@ -357,40 +411,8 @@
     });
 
     document.getElementById('groupDailyCount').textContent = filtered.length;
-
-    // Problem clusters highlight
-    const clustersBox = document.getElementById('groupClustersBox');
-    const filteredClusters = state.groupClusters.filter((cl) => {
-      if (state.dailyFilterCrag && cl.crag.toLowerCase() !== state.dailyFilterCrag.toLowerCase()) return false;
-      if (activeDate && cl.session_date !== activeDate) return false;
-      if (q && !`${cl.label} ${cl.crag} ${cl.members.map((m) => m.climber_name).join(' ')}`.toLowerCase().includes(q)) return false;
-      return true;
-    });
-
-    if (filteredClusters.length) {
-      clustersBox.style.display = 'block';
-      clustersBox.innerHTML = `
-        <div class="clusters-card">
-          <h3>🎯 ${escapeHtml(t('clustersTitle'))}</h3>
-          <p>${escapeHtml(t('clustersSub'))}</p>
-          ${filteredClusters.map((cl) => `
-            <div class="cluster-item">
-              <div class="cluster-top">
-                <span class="cluster-problem">🪨 ${escapeHtml(cl.label)}</span>
-                <span class="cluster-date">${fmtShort(cl.session_date)} · ${escapeHtml(cl.crag)}</span>
-              </div>
-              <div class="cluster-members">
-                👥 ${cl.members.map((m) => escapeHtml(m.climber_name)).join(' · ')}
-              </div>
-            </div>
-          `).join('')}
-        </div>
-      `;
-    } else {
-      clustersBox.style.display = 'none';
-    }
-
     const container = document.getElementById('groupDailyList');
+
     if (!filtered.length) {
       container.innerHTML = `
         <div class="empty-state">
@@ -402,48 +424,131 @@
       return;
     }
 
-    container.innerHTML = filtered.map((pl) => {
-      const matchedSet = new Set((pl.matched_problem_names || []).map((x) => x.toLowerCase()));
-      return `
-        <article class="plan-card">
-          <div class="card-top">
-            <span class="climber-name">🧗 ${escapeHtml(pl.climber_name)}</span>
-            <span class="date-badge">📅 ${fmtShort(pl.session_date)}${pl.start_time ? ` · ${escapeHtml(pl.start_time)}` : ''}</span>
-          </div>
-          <div class="badge-group" style="margin-bottom:6px;">
-            <span class="crag-badge">⛰️ ${escapeHtml(pl.crag)}${pl.sector ? ` · ${escapeHtml(pl.sector)}` : ''}</span>
-          </div>
-          <div class="problems-row">
-            ${(pl.problems || []).map((p) => {
-              const isM = matchedSet.has(p.toLowerCase());
-              return `<span class="problem-pill ${isM ? 'matched' : ''}">${isM ? '🎯 ' : '🪨 '}${escapeHtml(p)}</span>`;
-            }).join('')}
-          </div>
-          ${pl.styles && pl.styles.length ? `<div class="style-row">${renderStylePills(pl.styles)}</div>` : ''}
-          ${pl.notes ? `<p class="notes-text">${escapeHtml(pl.notes)}</p>` : ''}
-          ${pl.contact ? `
-            <div class="contact-row">
-              <span>${escapeHtml(t('contactLabel'))}: ${escapeHtml(pl.contact)}</span>
-              <button type="button" class="btn btn-sm btn-secondary" data-copy="${escapeHtml(pl.contact)}">${escapeHtml(t('copyContact'))}</button>
-            </div>
-          ` : ''}
-          <div class="card-footer">
-            <div class="group-tags-small">
-              ${(pl.group_codes || []).map((gc) => `<span class="group-tag-mini">🔒 ${escapeHtml(gc)}</span>`).join('')}
-            </div>
-            <button type="button" class="btn btn-sm btn-secondary" data-manage-daily="${escapeHtml(pl.id)}">🔑 ${escapeHtml(t('editAuthorBtn'))}</button>
-          </div>
-        </article>
-      `;
-    }).join('');
+    // Organize daily plans by (session_date + crag) -> problem clusters!
+    const byDateCrag = new Map();
+    filtered.forEach((pl) => {
+      const key = `${pl.session_date}__${pl.crag.trim().toLowerCase()}`;
+      if (!byDateCrag.has(key)) {
+        byDateCrag.set(key, { session_date: pl.session_date, crag: pl.crag, plans: [], problems: [] });
+      }
+      const bucket = byDateCrag.get(key);
+      bucket.plans.push(pl);
 
-    container.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', () => copyText(b.getAttribute('data-copy'))));
-    container.querySelectorAll('[data-manage-daily]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const item = state.groupDaily.find((x) => x.id === b.getAttribute('data-manage-daily'));
-        if (item) openManageModal('daily', item, true);
+      (pl.problems || []).forEach((probName) => {
+        if (q && !probName.toLowerCase().includes(q) && !`${pl.climber_name} ${pl.crag} ${pl.sector}`.toLowerCase().includes(q)) {
+          return;
+        }
+        let found = bucket.problems.find((g) => problemsSimilarClient(g.label, probName));
+        if (!found) {
+          found = { label: probName, entries: [] };
+          bucket.problems.push(found);
+        }
+        if (!found.entries.some((e) => e.plan.id === pl.id)) {
+          found.entries.push({ plan: pl, rawProblem: probName });
+        }
       });
     });
+
+    const buckets = Array.from(byDateCrag.values()).sort(
+      (a, b) => a.session_date.localeCompare(b.session_date) || b.plans.length - a.plans.length || a.crag.localeCompare(b.crag)
+    );
+
+    buckets.forEach((b) => {
+      b.problems.sort((x, y) => y.entries.length - x.entries.length || x.label.localeCompare(y.label));
+    });
+
+    container.innerHTML = buckets.map((b) => {
+      const uniqueClimbers = new Set(b.plans.map((p) => p.id)).size;
+      return `
+        <section class="org-card">
+          <div class="org-header">
+            <div class="org-title">
+              <span>📅 ${fmtShort(b.session_date)}</span>
+              <span>·</span>
+              <span>⛰️ ${escapeHtml(b.crag)}</span>
+            </div>
+            <span class="org-count">${escapeHtml(t('climberCount', { n: uniqueClimbers }))}</span>
+          </div>
+          <div class="org-rows">
+            ${b.problems.map((pr) => {
+              const isCrew = pr.entries.length >= 2;
+              return `
+                <div class="problem-row ${isCrew ? 'is-crew' : ''}">
+                  <div class="problem-row-top">
+                    <span class="problem-row-name">${isCrew ? '🎯 ' : '🪨 '}${escapeHtml(pr.label)}</span>
+                    <span class="problem-row-count">${escapeHtml(t('climberCount', { n: pr.entries.length }))}</span>
+                  </div>
+                  <div class="climber-chips">
+                    ${pr.entries.map(({ plan }) => `
+                      <button type="button" class="climber-chip" data-inspect-daily="${escapeHtml(plan.id)}">
+                        <span>${escapeHtml(plan.climber_name)}</span>
+                        ${plan.start_time ? `<span class="climber-chip-time">${escapeHtml(plan.start_time)}</span>` : ''}
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </section>
+      `;
+    }).join('') + `<div class="org-hint">${escapeHtml(t('tapPersonHint'))}</div>`;
+
+    container.querySelectorAll('[data-inspect-daily]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const plan = state.groupDaily.find((x) => x.id === btn.getAttribute('data-inspect-daily'));
+        if (plan) openDailyDetailModal(plan);
+      });
+    });
+  }
+
+  function openDailyDetailModal(plan) {
+    const body = document.getElementById('manageModalBody');
+    body.innerHTML = `
+      <div class="detail-kv">
+        <div class="detail-kv-row">
+          <div class="detail-kv-label">${escapeHtml(t('fieldClimberName'))}</div>
+          <strong>🧗 ${escapeHtml(plan.climber_name)}</strong> · 📅 ${fmtShort(plan.session_date)} · ⛰️ ${escapeHtml(plan.crag)}
+        </div>
+        ${plan.sector ? `
+          <div class="detail-kv-row">
+            <div class="detail-kv-label">${escapeHtml(t('detailSector'))}</div>
+            ${escapeHtml(plan.sector)}
+          </div>
+        ` : ''}
+        ${plan.start_time ? `
+          <div class="detail-kv-row">
+            <div class="detail-kv-label">${escapeHtml(t('detailTime'))}</div>
+            ⏰ ${escapeHtml(plan.start_time)}
+          </div>
+        ` : ''}
+        <div class="detail-kv-row">
+          <div class="detail-kv-label">${escapeHtml(t('detailProblems'))}</div>
+          <div class="problems-row" style="margin:4px 0 0;">
+            ${(plan.problems || []).map((p) => `<span class="problem-pill">🪨 ${escapeHtml(p)}</span>`).join('')}
+          </div>
+        </div>
+        ${plan.styles && plan.styles.length ? `
+          <div class="detail-kv-row">
+            <div class="detail-kv-label">${escapeHtml(t('filterStyle'))}</div>
+            <div class="style-row" style="margin:4px 0 0;">${renderStylePills(plan.styles)}</div>
+          </div>
+        ` : ''}
+        ${plan.notes ? `
+          <div class="detail-kv-row">
+            <div class="detail-kv-label">${escapeHtml(t('detailNotes'))}</div>
+            <div style="white-space:pre-line;">${escapeHtml(plan.notes)}</div>
+          </div>
+        ` : ''}
+      </div>
+      <button type="button" id="inspectOpenEditBtn" class="btn btn-secondary" style="width:100%;">
+        🔑 ${escapeHtml(t('editAuthorBtn'))}
+      </button>
+    `;
+    document.getElementById('inspectOpenEditBtn').addEventListener('click', () => {
+      openManageModal('daily', plan, true);
+    });
+    document.getElementById('manageModal').classList.add('open');
   }
 
   // ---- PERSONAL VIEW ----
@@ -501,12 +606,6 @@
                       }).join('')}
                     </div>
                     ${m.plan.notes ? `<p class="notes-text">${escapeHtml(m.plan.notes)}</p>` : ''}
-                    ${m.plan.contact ? `
-                      <div class="contact-row">
-                        <span>${escapeHtml(t('contactLabel'))}: ${escapeHtml(m.plan.contact)}</span>
-                        <button type="button" class="btn btn-sm btn-secondary" data-copy="${escapeHtml(m.plan.contact)}">${escapeHtml(t('copyContact'))}</button>
-                      </div>
-                    ` : ''}
                   </article>
                 `;
               }).join('')}
@@ -553,12 +652,6 @@
                   </div>
                   <div class="style-row">${renderStylePills(ov.trip.styles)}</div>
                   ${ov.trip.notes ? `<p class="notes-text">${escapeHtml(ov.trip.notes)}</p>` : ''}
-                  ${ov.trip.contact ? `
-                    <div class="contact-row">
-                      <span>${escapeHtml(t('contactLabel'))}: ${escapeHtml(ov.trip.contact)}</span>
-                      <button type="button" class="btn btn-sm btn-secondary" data-copy="${escapeHtml(ov.trip.contact)}">${escapeHtml(t('copyContact'))}</button>
-                    </div>
-                  ` : ''}
                 </article>
               `).join('')}
             </div>
@@ -823,10 +916,6 @@
           <label for="mNotes">${escapeHtml(t('fieldNotes'))}</label>
           <textarea id="mNotes">${escapeHtml(item.notes || '')}</textarea>
         </div>
-        <div class="field">
-          <label for="mContact">${escapeHtml(t('fieldContact'))}</label>
-          <input id="mContact" type="text" value="${escapeHtml(item.contact || '')}" />
-        </div>
         <div style="display:flex;flex-direction:column;gap:8px;">
           <button type="submit" class="btn btn-primary">${escapeHtml(t('saveBtn'))}</button>
           <button type="button" id="mDeleteBtn" class="btn btn-danger">${escapeHtml(t('deleteBtn'))}</button>
@@ -856,8 +945,7 @@
         crag: document.getElementById('mCrag').value.trim(),
         styles: Array.from(mStyles),
         group_codes: document.getElementById('mGroupCodes').value.split(/[,，]+/).map((s) => s.trim()).filter(Boolean),
-        notes: document.getElementById('mNotes').value.trim(),
-        contact: document.getElementById('mContact').value.trim()
+        notes: document.getElementById('mNotes').value.trim()
       };
       if (isTrip) {
         payload.start_date = document.getElementById('mStart').value;
@@ -1099,7 +1187,6 @@
         crag,
         styles: state.formStyles,
         notes: document.getElementById('fNotes').value.trim(),
-        contact: document.getElementById('fContact').value.trim(),
         group_codes: groupCodes,
         passcode
       };
