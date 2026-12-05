@@ -295,6 +295,7 @@ class SendyDB
       'notes' => row['notes'].to_s,
       'contact' => row['contact'].to_s,
       'group_codes' => (JSON.parse(row['group_codes'].to_s) rescue []),
+      'has_passcode' => !row['passcode_hash'].to_s.strip.empty?,
       'created_at' => row['created_at'],
       'updated_at' => row['updated_at']
     }
@@ -314,6 +315,7 @@ class SendyDB
       'notes' => row['notes'].to_s,
       'contact' => row['contact'].to_s,
       'group_codes' => (JSON.parse(row['group_codes'].to_s) rescue []),
+      'has_passcode' => !row['passcode_hash'].to_s.strip.empty?,
       'created_at' => row['created_at'],
       'updated_at' => row['updated_at']
     }
@@ -356,10 +358,12 @@ class SendyDB
     end
     unless partial
       passcode = data['passcode'].to_s.strip
-      if passcode.length < 3 || passcode.length > 40
-        errors << 'Personal edit passcode must be at least 3 characters.'
-      elsif codes && codes.any? { |c| normalize_group(c) == normalize_group(passcode) }
-        errors << 'Personal edit passcode must be different from your Group Code(s).'
+      if !passcode.empty?
+        if passcode.length < 3 || passcode.length > 40
+          errors << 'Personal edit passcode must be 3–40 characters (or leave blank).'
+        elsif codes && codes.any? { |c| normalize_group(c) == normalize_group(passcode) }
+          errors << 'Personal edit passcode must be different from your Group Code(s).'
+        end
       end
     end
     errors
@@ -401,10 +405,12 @@ class SendyDB
     end
     unless partial
       passcode = data['passcode'].to_s.strip
-      if passcode.length < 3 || passcode.length > 40
-        errors << 'Personal edit passcode must be at least 3 characters.'
-      elsif codes && codes.any? { |c| normalize_group(c) == normalize_group(passcode) }
-        errors << 'Personal edit passcode must be different from your Group Code(s).'
+      if !passcode.empty?
+        if passcode.length < 3 || passcode.length > 40
+          errors << 'Personal edit passcode must be 3–40 characters (or leave blank).'
+        elsif codes && codes.any? { |c| normalize_group(c) == normalize_group(passcode) }
+          errors << 'Personal edit passcode must be different from your Group Code(s).'
+        end
       end
     end
     errors
@@ -420,6 +426,9 @@ class SendyDB
     styles = Array(data['styles']).map(&:to_s).select { |s| VALID_STYLES.include?(s) }.uniq
     codes = clean_group_codes(data['group_codes'])
 
+    passcode = data['passcode'].to_s.strip
+    passcode_hash = passcode.empty? ? '' : hash_passcode(passcode)
+
     sql = +<<~SQL
       INSERT INTO trips (
         id, climber_name, crag, crag_normalized, start_date, end_date,
@@ -430,7 +439,7 @@ class SendyDB
         #{sql_str(data['start_date'].to_s.strip)}, #{sql_str(data['end_date'].to_s.strip)},
         #{sql_str(JSON.generate(styles))}, #{sql_str(data['notes'].to_s.strip[0, 600])},
         #{sql_str(data['contact'].to_s.strip[0, 200])}, #{sql_str(JSON.generate(codes))},
-        #{sql_str(hash_passcode(data['passcode'].to_s.strip))},
+        #{sql_str(passcode_hash)},
         #{sql_str(now)}, #{sql_str(now)}
       );
     SQL
@@ -453,6 +462,9 @@ class SendyDB
     styles = Array(data['styles']).map(&:to_s).select { |s| VALID_STYLES.include?(s) }.uniq
     codes = clean_group_codes(data['group_codes'])
 
+    passcode = data['passcode'].to_s.strip
+    passcode_hash = passcode.empty? ? '' : hash_passcode(passcode)
+
     sql = +<<~SQL
       INSERT INTO daily_plans (
         id, climber_name, session_date, crag, crag_normalized, sector,
@@ -465,7 +477,7 @@ class SendyDB
         #{sql_str(JSON.generate(probs))}, #{sql_str(JSON.generate(styles))},
         #{sql_str(data['start_time'].to_s.strip[0, 40])}, #{sql_str(data['notes'].to_s.strip[0, 600])},
         #{sql_str(data['contact'].to_s.strip[0, 200])}, #{sql_str(JSON.generate(codes))},
-        #{sql_str(hash_passcode(data['passcode'].to_s.strip))},
+        #{sql_str(passcode_hash)},
         #{sql_str(now)}, #{sql_str(now)}
       );
     SQL
@@ -478,8 +490,7 @@ class SendyDB
   end
 
   def find_trip(id, include_secret: false)
-    cols = 'id, climber_name, crag, start_date, end_date, styles, notes, contact, group_codes, created_at, updated_at'
-    cols = "#{cols}, passcode_hash" if include_secret
+    cols = 'id, climber_name, crag, start_date, end_date, styles, notes, contact, group_codes, passcode_hash, created_at, updated_at'
     rows = exec_sql("SELECT #{cols} FROM trips WHERE id = #{sql_str(id)} LIMIT 1;", json_output: true)
     return nil if rows.empty?
     out = format_trip(rows.first)
@@ -488,8 +499,7 @@ class SendyDB
   end
 
   def find_daily(id, include_secret: false)
-    cols = 'id, climber_name, session_date, crag, sector, problems, styles, start_time, notes, contact, group_codes, created_at, updated_at'
-    cols = "#{cols}, passcode_hash" if include_secret
+    cols = 'id, climber_name, session_date, crag, sector, problems, styles, start_time, notes, contact, group_codes, passcode_hash, created_at, updated_at'
     rows = exec_sql("SELECT #{cols} FROM daily_plans WHERE id = #{sql_str(id)} LIMIT 1;", json_output: true)
     return nil if rows.empty?
     out = format_daily(rows.first)
@@ -497,10 +507,20 @@ class SendyDB
     out
   end
 
+  def authorized_for_entry?(existing, passcode, group_code = nil)
+    stored = existing['passcode_hash'].to_s.strip
+    if stored.empty?
+      return true if group_code.to_s.strip.empty?
+      gc_norm = normalize_group(group_code)
+      return Array(existing['group_codes']).any? { |c| normalize_group(c) == gc_norm }
+    end
+    verify_passcode(passcode.to_s.strip, stored)
+  end
+
   def update_trip(id, data)
     existing = find_trip(id, include_secret: true)
     return [:not_found, ['Trip not found.']] unless existing
-    return [:unauthorized, ['Incorrect personal passcode.']] unless verify_passcode(data['passcode'].to_s.strip, existing['passcode_hash'])
+    return [:unauthorized, ['Incorrect personal passcode.']] unless authorized_for_entry?(existing, data['passcode'], data['group_code'])
 
     merged = {
       'climber_name' => data.key?('climber_name') ? data['climber_name'] : existing['climber_name'],
@@ -543,10 +563,10 @@ class SendyDB
     [:ok, find_trip(id)]
   end
 
-  def delete_trip(id, passcode)
+  def delete_trip(id, passcode, group_code = nil)
     existing = find_trip(id, include_secret: true)
     return [:not_found, ['Trip not found.']] unless existing
-    return [:unauthorized, ['Incorrect personal passcode.']] unless verify_passcode(passcode.to_s.strip, existing['passcode_hash'])
+    return [:unauthorized, ['Incorrect personal passcode.']] unless authorized_for_entry?(existing, passcode, group_code)
 
     exec_sql("DELETE FROM trip_groups WHERE trip_id = #{sql_str(id)}; DELETE FROM trips WHERE id = #{sql_str(id)};")
     [:ok, { 'deleted' => true, 'id' => id }]
@@ -555,7 +575,7 @@ class SendyDB
   def update_daily(id, data)
     existing = find_daily(id, include_secret: true)
     return [:not_found, ['Daily plan not found.']] unless existing
-    return [:unauthorized, ['Incorrect personal passcode.']] unless verify_passcode(data['passcode'].to_s.strip, existing['passcode_hash'])
+    return [:unauthorized, ['Incorrect personal passcode.']] unless authorized_for_entry?(existing, data['passcode'], data['group_code'])
 
     merged = {
       'climber_name' => data.key?('climber_name') ? data['climber_name'] : existing['climber_name'],
@@ -603,20 +623,36 @@ class SendyDB
     [:ok, find_daily(id)]
   end
 
-  def delete_daily(id, passcode)
+  def delete_daily(id, passcode, group_code = nil)
     existing = find_daily(id, include_secret: true)
     return [:not_found, ['Daily plan not found.']] unless existing
-    return [:unauthorized, ['Incorrect personal passcode.']] unless verify_passcode(passcode.to_s.strip, existing['passcode_hash'])
+    return [:unauthorized, ['Incorrect personal passcode.']] unless authorized_for_entry?(existing, passcode, group_code)
 
     exec_sql("DELETE FROM daily_groups WHERE plan_id = #{sql_str(id)}; DELETE FROM daily_plans WHERE id = #{sql_str(id)};")
     [:ok, { 'deleted' => true, 'id' => id }]
+  end
+
+  def leave_daily_problem(id, problem, passcode, group_code = nil)
+    existing = find_daily(id, include_secret: true)
+    return [:not_found, ['Daily plan not found.']] unless existing
+    return [:unauthorized, ['Incorrect personal passcode.']] unless authorized_for_entry?(existing, passcode, group_code)
+
+    remaining = Array(existing['problems']).reject { |p| p.downcase == problem.to_s.strip.downcase || compare_problems(p, problem) }
+    if remaining.empty?
+      exec_sql("DELETE FROM daily_groups WHERE plan_id = #{sql_str(id)}; DELETE FROM daily_plans WHERE id = #{sql_str(id)};")
+      return [:ok, { 'deleted' => true, 'id' => id }]
+    end
+
+    now = Time.now.utc.iso8601
+    exec_sql("UPDATE daily_plans SET problems = #{sql_str(JSON.generate(remaining))}, updated_at = #{sql_str(now)} WHERE id = #{sql_str(id)};")
+    [:ok, { 'deleted' => false, 'plan' => find_daily(id) }]
   end
 
   def group_trips(group_code)
     norm = normalize_group(group_code)
     rows = exec_sql(<<~SQL, json_output: true)
       SELECT t.id, t.climber_name, t.crag, t.start_date, t.end_date, t.styles,
-             t.notes, t.contact, t.group_codes, t.created_at, t.updated_at
+             t.notes, t.contact, t.group_codes, t.passcode_hash, t.created_at, t.updated_at
       FROM trips t
       INNER JOIN trip_groups tg ON tg.trip_id = t.id
       WHERE tg.group_code_normalized = #{sql_str(norm)} AND t.end_date >= #{sql_str(today_cutoff_iso)}
@@ -629,7 +665,7 @@ class SendyDB
     norm = normalize_group(group_code)
     rows = exec_sql(<<~SQL, json_output: true)
       SELECT d.id, d.climber_name, d.session_date, d.crag, d.sector, d.problems,
-             d.styles, d.start_time, d.notes, d.contact, d.group_codes, d.created_at, d.updated_at
+             d.styles, d.start_time, d.notes, d.contact, d.group_codes, d.passcode_hash, d.created_at, d.updated_at
       FROM daily_plans d
       INNER JOIN daily_groups dg ON dg.plan_id = d.id
       WHERE dg.group_code_normalized = #{sql_str(norm)} AND d.session_date >= #{sql_str(today_cutoff_iso)}
@@ -920,7 +956,7 @@ def build_server(db, host: HOST, port: PORT)
             end
           when 'DELETE'
             data = parse_json_body(req) || {}
-            code, result = db.delete_trip(id, data['passcode'] || req.query['passcode'])
+            code, result = db.delete_trip(id, data['passcode'] || req.query['passcode'], data['group_code'])
             case code
             when :ok then json_response(res, 200, result)
             when :not_found then json_response(res, 404, { 'error' => result.first })
@@ -928,6 +964,15 @@ def build_server(db, host: HOST, port: PORT)
             end
           else
             json_response(res, 405, { 'error' => 'Method not allowed.' })
+          end
+        elsif path =~ %r{^/daily/([a-f0-9]+)/leave$} && req.request_method == 'POST'
+          id = Regexp.last_match(1)
+          data = parse_json_body(req) || {}
+          code, result = db.leave_daily_problem(id, data['problem'], data['passcode'], data['group_code'])
+          case code
+          when :ok then json_response(res, 200, result)
+          when :not_found then json_response(res, 404, { 'error' => result.first })
+          when :unauthorized then json_response(res, 403, { 'error' => result.first })
           end
         elsif path =~ %r{^/daily/([a-f0-9]+)$}
           id = Regexp.last_match(1)
@@ -943,7 +988,7 @@ def build_server(db, host: HOST, port: PORT)
             end
           when 'DELETE'
             data = parse_json_body(req) || {}
-            code, result = db.delete_daily(id, data['passcode'] || req.query['passcode'])
+            code, result = db.delete_daily(id, data['passcode'] || req.query['passcode'], data['group_code'])
             case code
             when :ok then json_response(res, 200, result)
             when :not_found then json_response(res, 404, { 'error' => result.first })

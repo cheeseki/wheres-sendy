@@ -380,7 +380,7 @@
                 </div>
                 <div class="trip-row-actions">
                   <button type="button" class="join-mini-btn" data-join-trip="${escapeHtml(tr.id)}">${escapeHtml(t('joinBtn'))}</button>
-                  <button type="button" class="icon-manage-btn" data-manage-trip="${escapeHtml(tr.id)}">🔑</button>
+                  <button type="button" class="icon-manage-btn" data-manage-trip="${escapeHtml(tr.id)}">${tr.has_passcode ? '🔑' : '⋯'}</button>
                 </div>
               </div>
               <div class="style-row" style="margin:4px 0 0;">${renderStylePills(tr.styles)}</div>
@@ -400,7 +400,7 @@
     container.querySelectorAll('[data-manage-trip]').forEach((b) => {
       b.addEventListener('click', () => {
         const item = state.groupTrips.find((x) => x.id === b.getAttribute('data-manage-trip'));
-        if (item) openManageModal('trip', item, true);
+        if (item) openManageModal('trip', item, Boolean(item.has_passcode));
       });
     });
   }
@@ -500,8 +500,13 @@
                     <span class="problem-row-count">${escapeHtml(t('climberCount', { n: pr.entries.length }))}</span>
                   </div>
                   <div class="climber-chips">
-                    ${pr.entries.map(({ plan }) => `
-                      <button type="button" class="climber-chip" data-inspect-daily="${escapeHtml(plan.id)}">
+                    ${pr.entries.map(({ plan, rawProblem }) => `
+                      <button
+                        type="button"
+                        class="climber-chip"
+                        data-inspect-daily="${escapeHtml(plan.id)}"
+                        data-inspect-problem="${escapeHtml(rawProblem || pr.label)}"
+                      >
                         <span>${escapeHtml(plan.climber_name)}</span>
                       </button>
                     `).join('')}
@@ -524,7 +529,8 @@
     container.querySelectorAll('[data-inspect-daily]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const plan = state.groupDaily.find((x) => x.id === btn.getAttribute('data-inspect-daily'));
-        if (plan) openDailyDetailModal(plan);
+        const prob = btn.getAttribute('data-inspect-problem') || '';
+        if (plan) openDailyDetailModal(plan, prob);
       });
     });
 
@@ -554,11 +560,6 @@
           <input id="qjName" type="text" maxlength="50" value="${escapeHtml(state.savedName)}" placeholder="${escapeHtml(t('fieldClimberNamePh'))}" />
         </div>
         <div class="field">
-          <label for="qjPasscode">${escapeHtml(t('fieldPasscode'))}</label>
-          <input id="qjPasscode" type="text" minlength="3" maxlength="40" autocomplete="off" placeholder="${escapeHtml(t('fieldPasscodePh'))}" />
-          <div class="field-help">${escapeHtml(t('fieldPasscodeHelp'))}</div>
-        </div>
-        <div class="field">
           <label for="qjNotes">${escapeHtml(t('fieldNotes'))}</label>
           <input id="qjNotes" type="text" maxlength="300" placeholder="${escapeHtml(t('fieldNotesDailyPh'))}" />
         </div>
@@ -574,14 +575,9 @@
       e.preventDefault();
       errEl.style.display = 'none';
       const name = document.getElementById('qjName').value.trim();
-      const passcode = document.getElementById('qjPasscode').value.trim();
       const notes = document.getElementById('qjNotes').value.trim();
 
       if (!name) return showErr(t('errNameRequired'));
-      if (passcode.length < 3) return showErr(t('errPasscodeShort'));
-      if (passcode.toLowerCase() === state.activeGroupCode.toLowerCase()) {
-        return showErr(t('errPasscodeSameAsGroup'));
-      }
 
       const btn = document.getElementById('qjSubmitBtn');
       btn.disabled = true;
@@ -591,45 +587,30 @@
         state.savedName = name;
         localStorage.setItem('sendy_my_name', name);
 
-        // If user already has a daily plan on this same date & crag under this personal passcode, append this problem to it!
-        let mergedExisting = false;
-        try {
-          const lookup = await api('/api/lookup', {
-            method: 'POST',
-            body: JSON.stringify({ code: passcode })
-          });
-          if (lookup.mode === 'personal' && Array.isArray(lookup.daily_plans)) {
-            const existingEntry = lookup.daily_plans.find(
-              (dp) => dp.plan.session_date === sessionDate && dp.plan.crag.toLowerCase() === crag.toLowerCase()
-            );
-            if (existingEntry) {
-              const p = existingEntry.plan;
-              const probs = Array.isArray(p.problems) ? [...p.problems] : [];
-              if (!probs.some((x) => x.toLowerCase() === problem.toLowerCase())) {
-                probs.push(problem);
-              }
-              const gcs = Array.isArray(p.group_codes) ? [...p.group_codes] : [];
-              if (!gcs.some((g) => g.toLowerCase() === state.activeGroupCode.toLowerCase())) {
-                gcs.push(state.activeGroupCode);
-              }
-              await api(`/api/daily/${p.id}`, {
-                method: 'PUT',
-                body: JSON.stringify({
-                  passcode,
-                  climber_name: name,
-                  problems: probs,
-                  group_codes: gcs,
-                  notes: notes || p.notes
-                })
-              });
-              mergedExisting = true;
-            }
-          }
-        } catch {
-          // Not found -> create brand new daily plan below
-        }
+        // If this climber already has an open (unlocked) plan on the same date & crag in this group, append this problem to it!
+        const existingPlan = state.groupDaily.find(
+          (p) => !p.has_passcode &&
+                 p.climber_name.toLowerCase() === name.toLowerCase() &&
+                 p.session_date === sessionDate &&
+                 p.crag.toLowerCase() === crag.toLowerCase()
+        );
 
-        if (!mergedExisting) {
+        let mergedExisting = false;
+        if (existingPlan) {
+          const probs = Array.isArray(existingPlan.problems) ? [...existingPlan.problems] : [];
+          if (!probs.some((x) => x.toLowerCase() === problem.toLowerCase())) {
+            probs.push(problem);
+          }
+          await api(`/api/daily/${existingPlan.id}`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              group_code: state.activeGroupCode,
+              problems: probs,
+              notes: notes || existingPlan.notes
+            })
+          });
+          mergedExisting = true;
+        } else {
           await api('/api/daily', {
             method: 'POST',
             body: JSON.stringify({
@@ -640,7 +621,7 @@
               styles: ['boulder'],
               notes,
               group_codes: [state.activeGroupCode],
-              passcode
+              passcode: ''
             })
           });
         }
@@ -693,10 +674,6 @@
           </div>
         </div>
         <div class="field">
-          <label for="qjtPasscode">${escapeHtml(t('fieldPasscode'))}</label>
-          <input id="qjtPasscode" type="text" minlength="3" maxlength="40" autocomplete="off" placeholder="${escapeHtml(t('fieldPasscodePh'))}" />
-        </div>
-        <div class="field">
           <label for="qjtNotes">${escapeHtml(t('fieldNotes'))}</label>
           <input id="qjtNotes" type="text" maxlength="300" placeholder="${escapeHtml(t('fieldNotesTripPh'))}" />
         </div>
@@ -722,17 +699,12 @@
       const name = document.getElementById('qjtName').value.trim();
       const startDate = document.getElementById('qjtStart').value;
       const endDate = document.getElementById('qjtEnd').value;
-      const passcode = document.getElementById('qjtPasscode').value.trim();
       const notes = document.getElementById('qjtNotes').value.trim();
       const styles = Array.from(selectedStyles);
 
       if (!name) return showErr(t('errNameRequired'));
       if (!startDate || !endDate || endDate < startDate) return showErr(t('errDatesInvalid'));
       if (!styles.length) return showErr(t('errStyleRequired'));
-      if (passcode.length < 3) return showErr(t('errPasscodeShort'));
-      if (passcode.toLowerCase() === state.activeGroupCode.toLowerCase()) {
-        return showErr(t('errPasscodeSameAsGroup'));
-      }
 
       const btn = document.getElementById('qjtSubmitBtn');
       btn.disabled = true;
@@ -751,7 +723,7 @@
             styles,
             notes,
             group_codes: [state.activeGroupCode],
-            passcode
+            passcode: ''
           })
         });
         modal.classList.remove('open');
@@ -768,9 +740,12 @@
     modal.classList.add('open');
   }
 
-  function openDailyDetailModal(plan) {
-    document.getElementById('manageModal').querySelector('.modal-header h3').textContent = plan.climber_name;
+  function openDailyDetailModal(plan, clickedProblem = '') {
+    const modal = document.getElementById('manageModal');
+    modal.querySelector('.modal-header h3').textContent = plan.climber_name;
     const body = document.getElementById('manageModalBody');
+    const needsPasscode = Boolean(plan.has_passcode);
+
     body.innerHTML = `
       <div class="detail-kv">
         <div class="detail-kv-row">
@@ -802,14 +777,44 @@
           </div>
         ` : ''}
       </div>
-      <button type="button" id="inspectOpenEditBtn" class="btn btn-secondary" style="width:100%;">
-        🔑 ${escapeHtml(t('editAuthorBtn'))}
-      </button>
+      <div id="detailErr" class="form-error"></div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${clickedProblem && !needsPasscode ? `
+          <button type="button" id="leaveThisProblemBtn" class="btn btn-danger" style="width:100%;">
+            ${escapeHtml(t('leaveProblemBtn', { problem: clickedProblem }))}
+          </button>
+        ` : ''}
+        <button type="button" id="inspectOpenEditBtn" class="btn btn-secondary" style="width:100%;">
+          ${needsPasscode ? `🔑 ${escapeHtml(t('editAuthorBtn'))}` : `✏️ ${escapeHtml(t('manageEntryBtn'))}`}
+        </button>
+      </div>
     `;
+
+    const leaveBtn = document.getElementById('leaveThisProblemBtn');
+    if (leaveBtn) {
+      leaveBtn.addEventListener('click', async () => {
+        if (!window.confirm(t('confirmLeaveProblem', { name: plan.climber_name, problem: clickedProblem }))) return;
+        try {
+          await api(`/api/daily/${plan.id}/leave`, {
+            method: 'POST',
+            body: JSON.stringify({ problem: clickedProblem, group_code: state.activeGroupCode })
+          });
+          modal.classList.remove('open');
+          showToast(t('toastLeft'));
+          const ok = await openByCode(state.activeGroupCode);
+          if (!ok) switchView('home');
+        } catch (err) {
+          const errEl = document.getElementById('detailErr');
+          errEl.textContent = err.message;
+          errEl.style.display = 'block';
+        }
+      });
+    }
+
     document.getElementById('inspectOpenEditBtn').addEventListener('click', () => {
-      openManageModal('daily', plan, true);
+      openManageModal('daily', plan, needsPasscode);
     });
-    document.getElementById('manageModal').classList.add('open');
+    modal.classList.add('open');
   }
 
   // ---- PERSONAL VIEW ----
@@ -1236,7 +1241,7 @@
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;">
           <button type="submit" class="btn btn-primary">${escapeHtml(t('saveBtn'))}</button>
-          <button type="button" id="mDeleteBtn" class="btn btn-danger">${escapeHtml(t('deleteBtn'))}</button>
+          <button type="button" id="mDeleteBtn" class="btn btn-danger">${escapeHtml(isTrip && !requirePasscode ? t('leaveTripBtn') : t('deleteBtn'))}</button>
         </div>
       </form>
     `;
@@ -1259,6 +1264,7 @@
       errEl.style.display = 'none';
       const payload = {
         passcode: getCode(),
+        group_code: state.activeGroupCode,
         climber_name: document.getElementById('mName').value.trim(),
         crag: document.getElementById('mCrag').value.trim(),
         styles: Array.from(mStyles),
@@ -1289,12 +1295,13 @@
     document.getElementById('mDeleteBtn').addEventListener('click', async () => {
       errEl.style.display = 'none';
       const code = getCode();
-      if (!code) { errEl.textContent = t('errEnterCode'); errEl.style.display = 'block'; return; }
-      if (!window.confirm(t('confirmDelete'))) return;
+      if (requirePasscode && !code) { errEl.textContent = t('errEnterCode'); errEl.style.display = 'block'; return; }
+      const confirmTxt = isTrip && !requirePasscode ? t('confirmLeaveTrip', { name: item.climber_name }) : t('confirmDelete');
+      if (!window.confirm(confirmTxt)) return;
       try {
-        await api(endpoint, { method: 'DELETE', body: JSON.stringify({ passcode: code }) });
+        await api(endpoint, { method: 'DELETE', body: JSON.stringify({ passcode: code, group_code: state.activeGroupCode }) });
         document.getElementById('manageModal').classList.remove('open');
-        showToast(t('toastDeleted'));
+        showToast(t(isTrip && !requirePasscode ? 'toastLeft' : 'toastDeleted'));
         if (state.view === 'group') {
           const ok = await openByCode(state.activeGroupCode);
           if (!ok) switchView('home');
@@ -1493,8 +1500,8 @@
       if (!climberName) return showErr(t('errNameRequired'));
       if (!crag) return showErr(t('errCragRequired'));
       if (!groupCodes.length) return showErr(t('errGroupRequired'));
-      if (passcode.length < 3) return showErr(t('errPasscodeShort'));
-      if (groupCodes.some((c) => c.toLowerCase() === passcode.toLowerCase())) {
+      if (passcode && passcode.length < 3) return showErr(t('errPasscodeShort'));
+      if (passcode && groupCodes.some((c) => c.toLowerCase() === passcode.toLowerCase())) {
         return showErr(t('errPasscodeSameAsGroup'));
       }
 
@@ -1536,24 +1543,28 @@
         const created = await api(endpoint, { method: 'POST', body: JSON.stringify(payload) });
         groupCodes.forEach(rememberGroup);
         showToast(t('toastCreated'));
-        state.activePasscode = passcode;
-        if (isTrip) {
-          state.personalTrips = [{ trip: created.trip, overlaps: created.overlaps || [] }];
-          state.personalDaily = [];
+        if (passcode) {
+          state.activePasscode = passcode;
+          if (isTrip) {
+            state.personalTrips = [{ trip: created.trip, overlaps: created.overlaps || [] }];
+            state.personalDaily = [];
+          } else {
+            state.personalDaily = [{ plan: created.plan, matches: created.matches || [] }];
+            state.personalTrips = [];
+          }
+          switchView('personal');
+          api('/api/lookup', { method: 'POST', body: JSON.stringify({ code: passcode }) })
+            .then((res) => {
+              if (state.activePasscode === passcode && res.mode === 'personal') {
+                state.personalTrips = res.trips || [];
+                state.personalDaily = res.daily_plans || [];
+                if (state.view === 'personal') renderPersonalView();
+              }
+            }).catch(() => {});
         } else {
-          state.personalDaily = [{ plan: created.plan, matches: created.matches || [] }];
-          state.personalTrips = [];
+          state.groupTab = isTrip ? 'trips' : 'daily';
+          await openByCode(groupCodes[0]);
         }
-        switchView('personal');
-        // Refresh full personal entries under this passcode in background
-        api('/api/lookup', { method: 'POST', body: JSON.stringify({ code: passcode }) })
-          .then((res) => {
-            if (state.activePasscode === passcode && res.mode === 'personal') {
-              state.personalTrips = res.trips || [];
-              state.personalDaily = res.daily_plans || [];
-              if (state.view === 'personal') renderPersonalView();
-            }
-          }).catch(() => {});
       } catch (err) {
         showErr(err.message);
       } finally {

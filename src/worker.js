@@ -221,6 +221,7 @@ function formatTrip(row) {
     notes: row.notes || '',
     contact: row.contact || '',
     group_codes: groupCodes,
+    has_passcode: Boolean(String(row.passcode_hash || '').trim()),
     created_at: row.created_at,
     updated_at: row.updated_at
   };
@@ -246,6 +247,7 @@ function formatDaily(row) {
     notes: row.notes || '',
     contact: row.contact || '',
     group_codes: groupCodes,
+    has_passcode: Boolean(String(row.passcode_hash || '').trim()),
     created_at: row.created_at,
     updated_at: row.updated_at
   };
@@ -281,9 +283,11 @@ function validateTrip(data, partial = false) {
   }
   if (!partial) {
     const p = String(data.passcode || '').trim();
-    if (p.length < 3 || p.length > 40) errors.push('Personal edit passcode must be at least 3 characters.');
-    else if (codes && codes.some((c) => normalizeGroup(c) === normalizeGroup(p))) {
-      errors.push('Personal edit passcode must be different from your Group Code(s).');
+    if (p) {
+      if (p.length < 3 || p.length > 40) errors.push('Personal edit passcode must be 3–40 characters (or leave blank).');
+      else if (codes && codes.some((c) => normalizeGroup(c) === normalizeGroup(p))) {
+        errors.push('Personal edit passcode must be different from your Group Code(s).');
+      }
     }
   }
   return errors;
@@ -318,9 +322,11 @@ function validateDaily(data, partial = false) {
   }
   if (!partial) {
     const p = String(data.passcode || '').trim();
-    if (p.length < 3 || p.length > 40) errors.push('Personal edit passcode must be at least 3 characters.');
-    else if (codes && codes.some((c) => normalizeGroup(c) === normalizeGroup(p))) {
-      errors.push('Personal edit passcode must be different from your Group Code(s).');
+    if (p) {
+      if (p.length < 3 || p.length > 40) errors.push('Personal edit passcode must be 3–40 characters (or leave blank).');
+      else if (codes && codes.some((c) => normalizeGroup(c) === normalizeGroup(p))) {
+        errors.push('Personal edit passcode must be different from your Group Code(s).');
+      }
     }
   }
   return errors;
@@ -654,7 +660,8 @@ async function handleApi(request, env) {
     const crag = String(data.crag).trim();
     const styles = [...new Set((data.styles || []).filter((s) => VALID_STYLES.includes(s)))];
     const codes = cleanGroupCodes(data.group_codes);
-    const passcodeHash = await hashPasscode(String(data.passcode).trim());
+    const rawPasscode = String(data.passcode || '').trim();
+    const passcodeHash = rawPasscode ? await hashPasscode(rawPasscode) : '';
 
     await env.DB.prepare(
       `INSERT INTO trips (id, climber_name, crag, crag_normalized, start_date, end_date, styles, notes, contact, group_codes, passcode_hash, created_at, updated_at)
@@ -690,7 +697,8 @@ async function handleApi(request, env) {
     const probs = cleanProblems(data.problems);
     const styles = [...new Set((data.styles || []).filter((s) => VALID_STYLES.includes(s)))];
     const codes = cleanGroupCodes(data.group_codes);
-    const passcodeHash = await hashPasscode(String(data.passcode).trim());
+    const rawPasscode = String(data.passcode || '').trim();
+    const passcodeHash = rawPasscode ? await hashPasscode(rawPasscode) : '';
 
     await env.DB.prepare(
       `INSERT INTO daily_plans (id, climber_name, session_date, crag, crag_normalized, sector, problems, styles, start_time, notes, contact, group_codes, passcode_hash, created_at, updated_at)
@@ -714,6 +722,18 @@ async function handleApi(request, env) {
     return jsonResponse({ plan, matches: computeDailyMatches(plan, pool) }, 201);
   }
 
+  async function authorizedForEntry(existingRow, passcode, groupCode) {
+    const stored = String(existingRow.passcode_hash || '').trim();
+    if (!stored) {
+      if (!String(groupCode || '').trim()) return true;
+      let codes = [];
+      try { codes = JSON.parse(existingRow.group_codes || '[]'); } catch {}
+      const gn = normalizeGroup(groupCode);
+      return codes.some((c) => normalizeGroup(c) === gn);
+    }
+    return verifyPasscode(String(passcode || '').trim(), stored);
+  }
+
   const tripMatch = path.match(/^\/trips\/([a-f0-9]+)$/);
   if (tripMatch) {
     const id = tripMatch[1];
@@ -722,7 +742,7 @@ async function handleApi(request, env) {
 
     if (method === 'PUT' || method === 'PATCH') {
       const data = await request.json().catch(() => ({}));
-      if (!(await verifyPasscode(String(data.passcode || '').trim(), existingRow.passcode_hash))) {
+      if (!(await authorizedForEntry(existingRow, data.passcode, data.group_code))) {
         return jsonResponse({ error: 'Incorrect personal passcode.' }, 403);
       }
       const existing = formatTrip(existingRow);
@@ -764,13 +784,39 @@ async function handleApi(request, env) {
     if (method === 'DELETE') {
       const data = await request.json().catch(() => ({}));
       const code = String(data?.passcode || url.searchParams.get('passcode') || '').trim();
-      if (!(await verifyPasscode(code, existingRow.passcode_hash))) {
+      if (!(await authorizedForEntry(existingRow, code, data?.group_code))) {
         return jsonResponse({ error: 'Incorrect personal passcode.' }, 403);
       }
       await env.DB.prepare('DELETE FROM trip_groups WHERE trip_id = ?').bind(id).run();
       await env.DB.prepare('DELETE FROM trips WHERE id = ?').bind(id).run();
       return jsonResponse({ deleted: true, id });
     }
+  }
+
+  const dailyLeaveMatch = path.match(/^\/daily\/([a-f0-9]+)\/leave$/);
+  if (dailyLeaveMatch && method === 'POST') {
+    const id = dailyLeaveMatch[1];
+    const existingRow = await env.DB.prepare('SELECT * FROM daily_plans WHERE id = ?').bind(id).first();
+    if (!existingRow) return jsonResponse({ error: 'Daily plan not found.' }, 404);
+    const data = await request.json().catch(() => ({}));
+    if (!(await authorizedForEntry(existingRow, data.passcode, data.group_code))) {
+      return jsonResponse({ error: 'Incorrect personal passcode.' }, 403);
+    }
+    const existing = formatDaily(existingRow);
+    const targetProb = String(data.problem || '').trim();
+    const remaining = (existing.problems || []).filter(
+      (p) => p.toLowerCase() !== targetProb.toLowerCase() && !compareProblems(p, targetProb)
+    );
+    if (!remaining.length) {
+      await env.DB.prepare('DELETE FROM daily_groups WHERE plan_id = ?').bind(id).run();
+      await env.DB.prepare('DELETE FROM daily_plans WHERE id = ?').bind(id).run();
+      return jsonResponse({ deleted: true, id });
+    }
+    const now = new Date().toISOString();
+    await env.DB.prepare('UPDATE daily_plans SET problems = ?, updated_at = ? WHERE id = ?')
+      .bind(JSON.stringify(remaining), now, id).run();
+    const updated = await env.DB.prepare('SELECT * FROM daily_plans WHERE id = ?').bind(id).first();
+    return jsonResponse({ deleted: false, plan: formatDaily(updated) });
   }
 
   const dailyMatch = path.match(/^\/daily\/([a-f0-9]+)$/);
@@ -781,7 +827,7 @@ async function handleApi(request, env) {
 
     if (method === 'PUT' || method === 'PATCH') {
       const data = await request.json().catch(() => ({}));
-      if (!(await verifyPasscode(String(data.passcode || '').trim(), existingRow.passcode_hash))) {
+      if (!(await authorizedForEntry(existingRow, data.passcode, data.group_code))) {
         return jsonResponse({ error: 'Incorrect personal passcode.' }, 403);
       }
       const existing = formatDaily(existingRow);
@@ -826,7 +872,7 @@ async function handleApi(request, env) {
     if (method === 'DELETE') {
       const data = await request.json().catch(() => ({}));
       const code = String(data?.passcode || url.searchParams.get('passcode') || '').trim();
-      if (!(await verifyPasscode(code, existingRow.passcode_hash))) {
+      if (!(await authorizedForEntry(existingRow, code, data?.group_code))) {
         return jsonResponse({ error: 'Incorrect personal passcode.' }, 403);
       }
       await env.DB.prepare('DELETE FROM daily_groups WHERE plan_id = ?').bind(id).run();
