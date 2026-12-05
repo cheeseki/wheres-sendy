@@ -9,6 +9,7 @@
   const state = {
     lang: localStorage.getItem('sendy_lang') || (navigator.language.startsWith('zh') ? 'zh' : 'en'),
     recentGroups: JSON.parse(localStorage.getItem('sendy_recent_groups') || '[]'),
+    savedName: localStorage.getItem('sendy_my_name') || '',
     view: 'home',
     formType: 'trip', // 'trip' | 'daily'
     formReturnView: 'home',
@@ -377,7 +378,10 @@
                   <span class="trip-row-name">${escapeHtml(tr.climber_name)}</span>
                   <span class="trip-row-dates">${fmtShort(tr.start_date)} → ${fmtShort(tr.end_date)}</span>
                 </div>
-                <button type="button" class="icon-manage-btn" data-manage-trip="${escapeHtml(tr.id)}">🔑</button>
+                <div class="trip-row-actions">
+                  <button type="button" class="join-mini-btn" data-join-trip="${escapeHtml(tr.id)}">${escapeHtml(t('joinBtn'))}</button>
+                  <button type="button" class="icon-manage-btn" data-manage-trip="${escapeHtml(tr.id)}">🔑</button>
+                </div>
               </div>
               <div class="style-row" style="margin:4px 0 0;">${renderStylePills(tr.styles)}</div>
               ${tr.notes ? `<p class="trip-row-notes">${escapeHtml(tr.notes)}</p>` : ''}
@@ -387,6 +391,12 @@
       </section>
     `).join('');
 
+    container.querySelectorAll('[data-join-trip]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const item = state.groupTrips.find((x) => x.id === b.getAttribute('data-join-trip'));
+        if (item) openQuickJoinTripModal(item);
+      });
+    });
     container.querySelectorAll('[data-manage-trip]').forEach((b) => {
       b.addEventListener('click', () => {
         const item = state.groupTrips.find((x) => x.id === b.getAttribute('data-manage-trip'));
@@ -495,6 +505,13 @@
                         <span>${escapeHtml(plan.climber_name)}</span>
                       </button>
                     `).join('')}
+                    <button
+                      type="button"
+                      class="join-chip"
+                      data-join-problem="${escapeHtml(pr.label)}"
+                      data-join-date="${escapeHtml(b.session_date)}"
+                      data-join-crag="${escapeHtml(b.crag)}"
+                    >${escapeHtml(t('joinBtn'))}</button>
                   </div>
                 </div>
               `;
@@ -510,9 +527,249 @@
         if (plan) openDailyDetailModal(plan);
       });
     });
+
+    container.querySelectorAll('[data-join-problem]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        openQuickJoinProblemModal({
+          problem: btn.getAttribute('data-join-problem'),
+          sessionDate: btn.getAttribute('data-join-date'),
+          crag: btn.getAttribute('data-join-crag')
+        });
+      });
+    });
+  }
+
+  function openQuickJoinProblemModal({ problem, sessionDate, crag }) {
+    const modal = document.getElementById('manageModal');
+    modal.querySelector('.modal-header h3').textContent = t('joinProblemTitle', { problem });
+    const body = document.getElementById('manageModalBody');
+
+    body.innerHTML = `
+      <p style="margin:0 0 14px;font-size:13px;color:var(--text-muted);">
+        📅 ${escapeHtml(t('joinProblemSub', { date: fmtShort(sessionDate), crag, group: state.activeGroupCode }))}
+      </p>
+      <form id="quickJoinProblemForm" novalidate>
+        <div class="field">
+          <label for="qjName">${escapeHtml(t('fieldClimberName'))}</label>
+          <input id="qjName" type="text" maxlength="50" value="${escapeHtml(state.savedName)}" placeholder="${escapeHtml(t('fieldClimberNamePh'))}" />
+        </div>
+        <div class="field">
+          <label for="qjPasscode">${escapeHtml(t('fieldPasscode'))}</label>
+          <input id="qjPasscode" type="text" minlength="3" maxlength="40" autocomplete="off" placeholder="${escapeHtml(t('fieldPasscodePh'))}" />
+          <div class="field-help">${escapeHtml(t('fieldPasscodeHelp'))}</div>
+        </div>
+        <div class="field">
+          <label for="qjNotes">${escapeHtml(t('fieldNotes'))}</label>
+          <input id="qjNotes" type="text" maxlength="300" placeholder="${escapeHtml(t('fieldNotesDailyPh'))}" />
+        </div>
+        <div id="qjError" class="form-error"></div>
+        <button type="submit" id="qjSubmitBtn" class="btn btn-primary">${escapeHtml(t('joinProblemBtn'))}</button>
+      </form>
+    `;
+
+    const errEl = document.getElementById('qjError');
+    const showErr = (msg) => { errEl.textContent = msg; errEl.style.display = 'block'; };
+
+    document.getElementById('quickJoinProblemForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errEl.style.display = 'none';
+      const name = document.getElementById('qjName').value.trim();
+      const passcode = document.getElementById('qjPasscode').value.trim();
+      const notes = document.getElementById('qjNotes').value.trim();
+
+      if (!name) return showErr(t('errNameRequired'));
+      if (passcode.length < 3) return showErr(t('errPasscodeShort'));
+      if (passcode.toLowerCase() === state.activeGroupCode.toLowerCase()) {
+        return showErr(t('errPasscodeSameAsGroup'));
+      }
+
+      const btn = document.getElementById('qjSubmitBtn');
+      btn.disabled = true;
+      btn.textContent = t('submittingBtn');
+
+      try {
+        state.savedName = name;
+        localStorage.setItem('sendy_my_name', name);
+
+        // If user already has a daily plan on this same date & crag under this personal passcode, append this problem to it!
+        let mergedExisting = false;
+        try {
+          const lookup = await api('/api/lookup', {
+            method: 'POST',
+            body: JSON.stringify({ code: passcode })
+          });
+          if (lookup.mode === 'personal' && Array.isArray(lookup.daily_plans)) {
+            const existingEntry = lookup.daily_plans.find(
+              (dp) => dp.plan.session_date === sessionDate && dp.plan.crag.toLowerCase() === crag.toLowerCase()
+            );
+            if (existingEntry) {
+              const p = existingEntry.plan;
+              const probs = Array.isArray(p.problems) ? [...p.problems] : [];
+              if (!probs.some((x) => x.toLowerCase() === problem.toLowerCase())) {
+                probs.push(problem);
+              }
+              const gcs = Array.isArray(p.group_codes) ? [...p.group_codes] : [];
+              if (!gcs.some((g) => g.toLowerCase() === state.activeGroupCode.toLowerCase())) {
+                gcs.push(state.activeGroupCode);
+              }
+              await api(`/api/daily/${p.id}`, {
+                method: 'PUT',
+                body: JSON.stringify({
+                  passcode,
+                  climber_name: name,
+                  problems: probs,
+                  group_codes: gcs,
+                  notes: notes || p.notes
+                })
+              });
+              mergedExisting = true;
+            }
+          }
+        } catch {
+          // Not found -> create brand new daily plan below
+        }
+
+        if (!mergedExisting) {
+          await api('/api/daily', {
+            method: 'POST',
+            body: JSON.stringify({
+              climber_name: name,
+              session_date: sessionDate,
+              crag,
+              problems: [problem],
+              styles: ['boulder'],
+              notes,
+              group_codes: [state.activeGroupCode],
+              passcode
+            })
+          });
+        }
+
+        modal.classList.remove('open');
+        showToast(t(mergedExisting ? 'toastAddedToExisting' : 'toastJoined'));
+        await openByCode(state.activeGroupCode);
+      } catch (err) {
+        showErr(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = t('joinProblemBtn');
+      }
+    });
+
+    modal.classList.add('open');
+  }
+
+  function openQuickJoinTripModal(refTrip) {
+    const modal = document.getElementById('manageModal');
+    modal.querySelector('.modal-header h3').textContent = t('joinTripTitle', { crag: refTrip.crag });
+    const body = document.getElementById('manageModalBody');
+    const selectedStyles = new Set(refTrip.styles && refTrip.styles.length ? refTrip.styles : ['boulder']);
+
+    body.innerHTML = `
+      <p style="margin:0 0 14px;font-size:13px;color:var(--text-muted);">
+        ${escapeHtml(t('joinTripSub', { group: state.activeGroupCode }))}
+      </p>
+      <form id="quickJoinTripForm" novalidate>
+        <div class="field">
+          <label for="qjtName">${escapeHtml(t('fieldClimberName'))}</label>
+          <input id="qjtName" type="text" maxlength="50" value="${escapeHtml(state.savedName)}" placeholder="${escapeHtml(t('fieldClimberNamePh'))}" />
+        </div>
+        <div class="two-col">
+          <div class="field">
+            <label for="qjtStart">${escapeHtml(t('fieldStartDate'))}</label>
+            <input id="qjtStart" type="date" value="${escapeHtml(refTrip.start_date)}" />
+          </div>
+          <div class="field">
+            <label for="qjtEnd">${escapeHtml(t('fieldEndDate'))}</label>
+            <input id="qjtEnd" type="date" value="${escapeHtml(refTrip.end_date)}" />
+          </div>
+        </div>
+        <div class="field">
+          <label>${escapeHtml(t('fieldStyles'))}</label>
+          <div class="style-picker">
+            ${['boulder', 'sport', 'trad'].map((s) =>
+              `<button type="button" class="style-btn ${selectedStyles.has(s) ? `active-${s}` : ''}" data-qjt-style="${s}">${escapeHtml(t(`style_${s}`))}</button>`
+            ).join('')}
+          </div>
+        </div>
+        <div class="field">
+          <label for="qjtPasscode">${escapeHtml(t('fieldPasscode'))}</label>
+          <input id="qjtPasscode" type="text" minlength="3" maxlength="40" autocomplete="off" placeholder="${escapeHtml(t('fieldPasscodePh'))}" />
+        </div>
+        <div class="field">
+          <label for="qjtNotes">${escapeHtml(t('fieldNotes'))}</label>
+          <input id="qjtNotes" type="text" maxlength="300" placeholder="${escapeHtml(t('fieldNotesTripPh'))}" />
+        </div>
+        <div id="qjtError" class="form-error"></div>
+        <button type="submit" id="qjtSubmitBtn" class="btn btn-primary">${escapeHtml(t('joinTripBtn'))}</button>
+      </form>
+    `;
+
+    body.querySelectorAll('[data-qjt-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const s = btn.getAttribute('data-qjt-style');
+        if (selectedStyles.has(s)) selectedStyles.delete(s); else selectedStyles.add(s);
+        btn.className = `style-btn ${selectedStyles.has(s) ? `active-${s}` : ''}`;
+      });
+    });
+
+    const errEl = document.getElementById('qjtError');
+    const showErr = (msg) => { errEl.textContent = msg; errEl.style.display = 'block'; };
+
+    document.getElementById('quickJoinTripForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errEl.style.display = 'none';
+      const name = document.getElementById('qjtName').value.trim();
+      const startDate = document.getElementById('qjtStart').value;
+      const endDate = document.getElementById('qjtEnd').value;
+      const passcode = document.getElementById('qjtPasscode').value.trim();
+      const notes = document.getElementById('qjtNotes').value.trim();
+      const styles = Array.from(selectedStyles);
+
+      if (!name) return showErr(t('errNameRequired'));
+      if (!startDate || !endDate || endDate < startDate) return showErr(t('errDatesInvalid'));
+      if (!styles.length) return showErr(t('errStyleRequired'));
+      if (passcode.length < 3) return showErr(t('errPasscodeShort'));
+      if (passcode.toLowerCase() === state.activeGroupCode.toLowerCase()) {
+        return showErr(t('errPasscodeSameAsGroup'));
+      }
+
+      const btn = document.getElementById('qjtSubmitBtn');
+      btn.disabled = true;
+      btn.textContent = t('submittingBtn');
+
+      try {
+        state.savedName = name;
+        localStorage.setItem('sendy_my_name', name);
+        await api('/api/trips', {
+          method: 'POST',
+          body: JSON.stringify({
+            climber_name: name,
+            crag: refTrip.crag,
+            start_date: startDate,
+            end_date: endDate,
+            styles,
+            notes,
+            group_codes: [state.activeGroupCode],
+            passcode
+          })
+        });
+        modal.classList.remove('open');
+        showToast(t('toastJoined'));
+        await openByCode(state.activeGroupCode);
+      } catch (err) {
+        showErr(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = t('joinTripBtn');
+      }
+    });
+
+    modal.classList.add('open');
   }
 
   function openDailyDetailModal(plan) {
+    document.getElementById('manageModal').querySelector('.modal-header h3').textContent = plan.climber_name;
     const body = document.getElementById('manageModalBody');
     body.innerHTML = `
       <div class="detail-kv">
@@ -911,6 +1168,7 @@
 
   // ---- MANAGE MODAL ----
   function openManageModal(type, item, requirePasscode) {
+    document.getElementById('manageModal').querySelector('.modal-header h3').textContent = t('modalManageTitle');
     const body = document.getElementById('manageModalBody');
     const isTrip = type === 'trip';
     const stylesSet = new Set(item.styles || []);
@@ -1273,6 +1531,8 @@
       btn.textContent = t('submittingBtn');
 
       try {
+        state.savedName = climberName;
+        localStorage.setItem('sendy_my_name', climberName);
         const created = await api(endpoint, { method: 'POST', body: JSON.stringify(payload) });
         groupCodes.forEach(rememberGroup);
         showToast(t('toastCreated'));
