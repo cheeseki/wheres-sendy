@@ -561,7 +561,31 @@
     const container = document.getElementById('personalContainer');
     const blocks = [];
 
+    const personalPlanMap = new Map();
+
     state.personalDaily.forEach(({ plan, matches }) => {
+      // Organize matches by each of the user's target problems, plus a same-crag bucket
+      const problemRows = (plan.problems || []).map((prob) => {
+        const matchedClimbers = [];
+        matches.forEach((m) => {
+          const hit = (m.matched_problems || []).some((mp) => mp.a.toLowerCase() === prob.toLowerCase());
+          if (hit && !matchedClimbers.some((x) => x.plan.id === m.plan.id)) {
+            personalPlanMap.set(m.plan.id, m.plan);
+            matchedClimbers.push({ plan: m.plan, kind: m.match_kind });
+          }
+        });
+        return { label: prob, climbers: matchedClimbers };
+      });
+
+      problemRows.sort((a, b) => b.climbers.length - a.climbers.length);
+
+      const sameAreaOnly = matches
+        .filter((m) => m.match_kind === 'same_area')
+        .map((m) => {
+          personalPlanMap.set(m.plan.id, m.plan);
+          return m.plan;
+        });
+
       blocks.push(`
         <div style="margin-bottom:24px;">
           <article class="plan-card my-summary-card">
@@ -588,31 +612,54 @@
 
           <div class="section-heading">🎯 ${escapeHtml(t('dailyMatchesHeading', { n: matches.length, date: fmtShort(plan.session_date) }))}</div>
           ${!matches.length ? `<div class="empty-state"><p>${escapeHtml(t('noDailyMatchesText'))}</p></div>` : `
-            <div class="card-list">
-              ${matches.map((m) => {
-                const badgeCls = m.match_kind === 'exact' ? 'match-exact' : m.match_kind === 'fuzzy' ? 'match-fuzzy' : 'match-area';
-                const badgeTxt = m.match_kind === 'exact' ? t('matchExact') : m.match_kind === 'fuzzy' ? t('matchFuzzy') : t('matchSameArea');
-                const matchedB = new Set((m.matched_problems || []).map((x) => x.b.toLowerCase()));
-                return `
-                  <article class="plan-card">
-                    <div class="card-top">
-                      <span class="climber-name">🧗 ${escapeHtml(m.plan.climber_name)}</span>
-                      <span class="match-badge ${badgeCls}">${escapeHtml(badgeTxt)}</span>
+            <section class="org-card">
+              <div class="org-header">
+                <div class="org-title">
+                  <span>📅 ${fmtShort(plan.session_date)}</span>
+                  <span>·</span>
+                  <span>⛰️ ${escapeHtml(plan.crag)}</span>
+                </div>
+                <span class="org-count">${escapeHtml(t('climberCount', { n: matches.length }))}</span>
+              </div>
+              <div class="org-rows">
+                ${problemRows.map((row) => {
+                  const hasHit = row.climbers.length > 0;
+                  return `
+                    <div class="problem-row ${hasHit ? 'is-crew' : ''}">
+                      <div class="problem-row-top">
+                        <span class="problem-row-name">${hasHit ? '🎯 ' : '🪨 '}${escapeHtml(row.label)}</span>
+                        <span class="problem-row-count">${escapeHtml(hasHit ? t('climberCount', { n: row.climbers.length }) : t('noMatchForProblem'))}</span>
+                      </div>
+                      ${hasHit ? `
+                        <div class="climber-chips">
+                          ${row.climbers.map(({ plan: mp }) => `
+                            <button type="button" class="climber-chip" data-inspect-personal-daily="${escapeHtml(mp.id)}">
+                              <span>${escapeHtml(mp.climber_name)}</span>
+                            </button>
+                          `).join('')}
+                        </div>
+                      ` : ''}
                     </div>
-                    <div class="meta-row">
-                      <span>⛰️ ${escapeHtml(m.plan.crag)}${m.plan.sector ? ` · ${escapeHtml(m.plan.sector)}` : ''}</span>
+                  `;
+                }).join('')}
+                ${sameAreaOnly.length ? `
+                  <div class="problem-row">
+                    <div class="problem-row-top">
+                      <span class="problem-row-name">⛰️ ${escapeHtml(t('matchSameArea', { crag: plan.crag }))}</span>
+                      <span class="problem-row-count">${escapeHtml(t('climberCount', { n: sameAreaOnly.length }))}</span>
                     </div>
-                    <div class="problems-row">
-                      ${(m.plan.problems || []).map((p) => {
-                        const hit = matchedB.has(p.toLowerCase());
-                        return `<span class="problem-pill ${hit ? 'matched' : ''}">${hit ? '🎯 ' : '🪨 '}${escapeHtml(p)}</span>`;
-                      }).join('')}
+                    <div class="climber-chips">
+                      ${sameAreaOnly.map((mp) => `
+                        <button type="button" class="climber-chip" data-inspect-personal-daily="${escapeHtml(mp.id)}">
+                          <span>${escapeHtml(mp.climber_name)}</span>
+                        </button>
+                      `).join('')}
                     </div>
-                    ${m.plan.notes ? `<p class="notes-text">${escapeHtml(m.plan.notes)}</p>` : ''}
-                  </article>
-                `;
-              }).join('')}
-            </div>
+                  </div>
+                ` : ''}
+              </div>
+            </section>
+            <div class="org-hint">${escapeHtml(t('tapPersonHint'))}</div>
           `}
         </div>
       `);
@@ -642,22 +689,26 @@
 
           <div class="section-heading">👥 ${escapeHtml(t('overlapsHeading', { n: overlaps.length }))}</div>
           ${!overlaps.length ? `<div class="empty-state"><p>${escapeHtml(t('noOverlapsText'))}</p></div>` : `
-            <div class="card-list">
-              ${overlaps.map((ov) => `
-                <article class="plan-card">
-                  <div class="card-top">
-                    <span class="climber-name">🧗 ${escapeHtml(ov.trip.climber_name)}</span>
-                    <span class="date-badge">${escapeHtml(t('overlapDaysLabel', { start: fmtShort(ov.overlap_start), end: fmtShort(ov.overlap_end), n: ov.overlap_days }))}</span>
+            <section class="org-card">
+              <div class="org-header">
+                <div class="org-title">⛰️ ${escapeHtml(trip.crag)}</div>
+                <span class="org-count">${escapeHtml(t('climberCount', { n: overlaps.length }))}</span>
+              </div>
+              <div class="org-rows">
+                ${overlaps.map((ov) => `
+                  <div class="trip-row">
+                    <div class="trip-row-top">
+                      <div class="trip-row-left">
+                        <span class="trip-row-name">${escapeHtml(ov.trip.climber_name)}</span>
+                        <span class="trip-row-dates">${fmtShort(ov.overlap_start)} → ${fmtShort(ov.overlap_end)} (${ov.overlap_days}d)</span>
+                      </div>
+                    </div>
+                    <div class="style-row" style="margin:4px 0 0;">${renderStylePills(ov.trip.styles)}</div>
+                    ${ov.trip.notes ? `<p class="trip-row-notes">${escapeHtml(ov.trip.notes)}</p>` : ''}
                   </div>
-                  <div class="meta-row">
-                    <span>⛰️ ${escapeHtml(ov.trip.crag)}</span>
-                    <span>📅 ${fmtShort(ov.trip.start_date)} → ${fmtShort(ov.trip.end_date)}</span>
-                  </div>
-                  <div class="style-row">${renderStylePills(ov.trip.styles)}</div>
-                  ${ov.trip.notes ? `<p class="notes-text">${escapeHtml(ov.trip.notes)}</p>` : ''}
-                </article>
-              `).join('')}
-            </div>
+                `).join('')}
+              </div>
+            </section>
           `}
         </div>
       `);
@@ -669,6 +720,12 @@
     }
 
     container.innerHTML = blocks.join('');
+    container.querySelectorAll('[data-inspect-personal-daily]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const plan = personalPlanMap.get(b.getAttribute('data-inspect-personal-daily'));
+        if (plan) openDailyDetailModal(plan);
+      });
+    });
     container.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', () => copyText(b.getAttribute('data-copy'))));
     container.querySelectorAll('[data-jump-group]').forEach((b) => b.addEventListener('click', () => openByCode(b.getAttribute('data-jump-group'))));
     container.querySelectorAll('[data-p-edit-trip]').forEach((b) => {
