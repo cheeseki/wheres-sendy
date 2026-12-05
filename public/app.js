@@ -161,14 +161,25 @@
       return;
     }
     box.style.display = 'block';
-    list.innerHTML = state.recentGroups.map((c) =>
-      `<button type="button" class="quick-pill" data-recent-group="${escapeHtml(c)}">🔒 ${escapeHtml(c)}</button>`
-    ).join('');
+    list.innerHTML = state.recentGroups.map((c) => `
+      <span class="quick-pill" style="display:inline-flex;align-items:center;gap:6px;">
+        <button type="button" data-recent-group="${escapeHtml(c)}" style="border:none;background:none;padding:0;font:inherit;color:inherit;cursor:pointer;">🔒 ${escapeHtml(c)}</button>
+        <button type="button" data-rm-recent="${escapeHtml(c)}" style="border:none;background:none;padding:0 2px;font-size:13px;color:var(--text-muted);cursor:pointer;line-height:1;" aria-label="Remove">×</button>
+      </span>
+    `).join('');
     list.querySelectorAll('[data-recent-group]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const c = btn.getAttribute('data-recent-group');
         document.getElementById('lookupCodeInput').value = c;
         openByCode(c);
+      });
+    });
+    list.querySelectorAll('[data-rm-recent]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const c = btn.getAttribute('data-rm-recent');
+        state.recentGroups = state.recentGroups.filter((x) => x.toLowerCase() !== c.toLowerCase());
+        localStorage.setItem('sendy_recent_groups', JSON.stringify(state.recentGroups));
+        renderRecentGroups();
       });
     });
   }
@@ -482,7 +493,6 @@
                     ${pr.entries.map(({ plan }) => `
                       <button type="button" class="climber-chip" data-inspect-daily="${escapeHtml(plan.id)}">
                         <span>${escapeHtml(plan.climber_name)}</span>
-                        ${plan.start_time ? `<span class="climber-chip-time">${escapeHtml(plan.start_time)}</span>` : ''}
                       </button>
                     `).join('')}
                   </div>
@@ -514,12 +524,6 @@
           <div class="detail-kv-row">
             <div class="detail-kv-label">${escapeHtml(t('detailSector'))}</div>
             ${escapeHtml(plan.sector)}
-          </div>
-        ` : ''}
-        ${plan.start_time ? `
-          <div class="detail-kv-row">
-            <div class="detail-kv-label">${escapeHtml(t('detailTime'))}</div>
-            ⏰ ${escapeHtml(plan.start_time)}
           </div>
         ` : ''}
         <div class="detail-kv-row">
@@ -597,7 +601,6 @@
                     </div>
                     <div class="meta-row">
                       <span>⛰️ ${escapeHtml(m.plan.crag)}${m.plan.sector ? ` · ${escapeHtml(m.plan.sector)}` : ''}</span>
-                      ${m.plan.start_time ? `<span>⏰ ${escapeHtml(m.plan.start_time)}</span>` : ''}
                     </div>
                     <div class="problems-row">
                       ${(m.plan.problems || []).map((p) => {
@@ -1205,7 +1208,6 @@
         if (!state.formProblems.length) return showErr(t('errProblemRequired'));
         payload.session_date = sessionDate;
         payload.sector = document.getElementById('fSector').value.trim();
-        payload.start_time = document.getElementById('fStartTime').value.trim();
         payload.problems = state.formProblems.slice();
       }
 
