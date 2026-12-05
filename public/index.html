@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#E0483E" />
+  <title>Where's Sendy?</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <div class="top-chrome">
+      <div class="wally-stripe" aria-hidden="true"></div>
+      <header class="top-header">
+        <button type="button" class="brand" id="brandHomeBtn">
+          <div class="brand-icon" aria-hidden="true">🧗</div>
+          <div>
+            <div class="brand-title" data-i18n="brandName">Where's Sendy?</div>
+            <div class="brand-sub" data-i18n="brandSub">Find your climbing crew &amp; daily sends</div>
+          </div>
+        </button>
+
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" id="langEnBtn" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" id="langZhBtn" data-lang="zh">中文</button>
+        </div>
+      </header>
+    </div>
+
+    <main class="main-content">
+      <!-- VIEW 1: LANDING -->
+      <section id="view-home" class="view active">
+        <div class="hero-card">
+          <h1 data-i18n="homeHeroTitle">Where Is Everyone Climbing?</h1>
+          <p data-i18n="homeHeroSub"></p>
+        </div>
+
+        <div class="choice-card">
+          <div class="choice-card-header">
+            <div class="choice-icon">🔍</div>
+            <div>
+              <h2 data-i18n="lookupTitle">Open a Group or Check My Plans</h2>
+              <p data-i18n="lookupSub"></p>
+            </div>
+          </div>
+
+          <form id="lookupForm" novalidate>
+            <div class="lookup-row">
+              <input id="lookupCodeInput" type="text" autocomplete="off" data-i18n-placeholder="lookupPh" />
+              <button type="submit" id="lookupSubmitBtn" class="btn btn-primary" data-i18n="lookupBtn">Go</button>
+            </div>
+            <div id="lookupError" class="form-error"></div>
+          </form>
+
+          <div id="recentGroupsBox" class="recent-groups" style="display:none;">
+            <span data-i18n="recentGroupsLabel">Recent groups:</span>
+            <div id="recentGroupsList" class="pill-list"></div>
+          </div>
+        </div>
+
+        <div class="choice-card">
+          <div class="choice-card-header">
+            <div class="choice-icon">✨</div>
+            <div>
+              <h2 data-i18n="postCardTitle">Share Where You Are Climbing</h2>
+              <p data-i18n="postCardSub"></p>
+            </div>
+          </div>
+
+          <div class="action-stack">
+            <button type="button" class="action-tile trip-tile" id="openTripFormBtn">
+              <span class="action-tile-emoji">🗺️</span>
+              <div class="action-tile-body">
+                <strong data-i18n="postTripTitle">Post a Trip Plan (Where &amp; When)</strong>
+                <span data-i18n="postTripSub"></span>
+              </div>
+              <span class="action-tile-arrow">→</span>
+            </button>
+
+            <button type="button" class="action-tile daily-tile" id="openDailyFormBtn">
+              <span class="action-tile-emoji">🪨</span>
+              <div class="action-tile-body">
+                <strong data-i18n="postDailyTitle">Post a Daily Plan (Boulders &amp; Routes)</strong>
+                <span data-i18n="postDailySub"></span>
+              </div>
+              <span class="action-tile-arrow">→</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: GROUP BOARD (TRIPS + DAILY) -->
+      <section id="view-group" class="view">
+        <div class="subbar">
+          <button type="button" class="back-btn" data-go-home>← <span data-i18n="backHome">Home</span></button>
+          <button type="button" class="back-btn" id="refreshGroupBtn">↻ <span data-i18n="refreshBtn">Refresh</span></button>
+        </div>
+
+        <div class="hero-card" style="padding:15px 16px;">
+          <h2 id="groupTitle" style="margin-bottom:5px;"></h2>
+          <p data-i18n="groupHeaderSub"></p>
+          <div class="group-quick-row">
+            <button type="button" id="groupPostTripBtn" class="btn btn-sm btn-primary" data-i18n="quickPostTrip">+ Post Trip</button>
+            <button type="button" id="groupPostDailyBtn" class="btn btn-sm btn-secondary" data-i18n="quickPostDaily">+ Post Daily</button>
+          </div>
+        </div>
+
+        <div class="mode-tabs" role="tablist">
+          <button type="button" class="mode-tab active" id="groupTabTrips" data-group-tab="trips">
+            <span>🗺️</span>
+            <span data-i18n="tabTrips">Trips</span>
+            <span id="groupTripsCount" class="tab-count">0</span>
+          </button>
+          <button type="button" class="mode-tab" id="groupTabDaily" data-group-tab="daily">
+            <span>🪨</span>
+            <span data-i18n="tabDaily">Daily Sends</span>
+            <span id="groupDailyCount" class="tab-count">0</span>
+          </button>
+        </div>
+
+        <!-- Trips sub-panel -->
+        <div id="groupTripsPanel">
+          <div class="filters-card">
+            <div class="filter-grid-3">
+              <div class="filter-field">
+                <label for="tripFilterCrag" data-i18n="filterCrag">Crag</label>
+                <select id="tripFilterCrag"></select>
+              </div>
+              <div class="filter-field">
+                <label for="tripFilterStyle" data-i18n="filterStyle">Style</label>
+                <select id="tripFilterStyle">
+                  <option value="" data-i18n="filterAllStyles">All Styles</option>
+                  <option value="boulder">Boulder</option>
+                  <option value="sport">Sport</option>
+                  <option value="trad">Trad</option>
+                </select>
+              </div>
+            </div>
+            <div class="filter-grid-3" style="margin-bottom:0;align-items:end;">
+              <div class="filter-field">
+                <label for="tripFilterDate" data-i18n="filterDate">On Date</label>
+                <input id="tripFilterDate" type="date" />
+              </div>
+              <div style="text-align:right;">
+                <button type="button" id="tripClearFiltersBtn" class="btn btn-sm btn-secondary" style="display:none;" data-i18n="clearFilters">Clear</button>
+              </div>
+            </div>
+          </div>
+          <div id="groupTripsList" class="card-list"></div>
+        </div>
+
+        <!-- Daily sub-panel -->
+        <div id="groupDailyPanel" style="display:none;">
+          <div class="filters-card">
+            <div class="quick-date-row" style="margin-bottom:9px;">
+              <div class="quick-date-chips">
+                <button type="button" class="mini-chip active" data-quick-date="all" data-i18n="filterDateQuickAll">All Upcoming</button>
+                <button type="button" class="mini-chip" data-quick-date="today" data-i18n="filterDateQuickToday">Today</button>
+                <button type="button" class="mini-chip" data-quick-date="tomorrow" data-i18n="filterDateQuickTomorrow">Tomorrow</button>
+              </div>
+              <button type="button" id="dailyClearFiltersBtn" class="mini-chip" style="display:none;color:var(--sendy-dark);" data-i18n="clearFilters">Clear</button>
+            </div>
+            <div class="filter-grid-3">
+              <div class="filter-field">
+                <label for="dailyFilterCrag" data-i18n="filterCrag">Crag</label>
+                <select id="dailyFilterCrag"></select>
+              </div>
+              <div class="filter-field">
+                <label for="dailyFilterDate" data-i18n="filterDate">On Date</label>
+                <input id="dailyFilterDate" type="date" />
+              </div>
+            </div>
+            <div class="filter-field" style="margin-bottom:0;">
+              <input id="dailyFilterSearch" type="text" data-i18n-placeholder="filterProblemPh" />
+            </div>
+          </div>
+
+          <div id="groupClustersBox" style="display:none;"></div>
+          <div id="groupDailyList" class="card-list"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: CREATE TRIP OR DAILY FORM -->
+      <section id="view-form" class="view">
+        <div class="subbar">
+          <button type="button" class="back-btn" id="formBackBtn">← <span data-i18n="backHome">Home</span></button>
+        </div>
+
+        <div class="hero-card" style="padding:16px;">
+          <h2 id="formHeaderTitle"></h2>
+          <p id="formHeaderSub"></p>
+        </div>
+
+        <form id="entryForm" class="form-card" novalidate>
+          <div class="field">
+            <label for="fName" data-i18n="fieldClimberName">Your Name / Nickname</label>
+            <input id="fName" type="text" maxlength="50" data-i18n-placeholder="fieldClimberNamePh" />
+          </div>
+
+          <!-- Crag Autocomplete -->
+          <div class="field">
+            <label for="fCragInput" data-i18n="fieldCrag">Climbing Area / Crag</label>
+            <div id="fSelectedCrag" class="selected-crag-box" style="display:none;">
+              <div>
+                <div id="fSelectedCragName" class="selected-crag-name"></div>
+                <div id="fSelectedCragSub" class="selected-crag-sub"></div>
+              </div>
+              <button type="button" id="fClearCragBtn" class="btn btn-sm btn-secondary" data-i18n="changeBtn">Change</button>
+            </div>
+            <div id="fCragSearchWrap" class="picker-wrap">
+              <input id="fCragInput" type="text" maxlength="80" autocomplete="off" data-i18n-placeholder="fieldCragPh" />
+              <div id="fCragDropdown" class="dropdown-list"></div>
+            </div>
+            <div id="fCragPresets" class="preset-chips"></div>
+          </div>
+
+          <!-- TRIP-ONLY DATES -->
+          <div id="tripDatesBlock" class="two-col">
+            <div class="field">
+              <label for="fStartDate" data-i18n="fieldStartDate">Start Date</label>
+              <input id="fStartDate" type="date" />
+            </div>
+            <div class="field">
+              <label for="fEndDate" data-i18n="fieldEndDate">End Date</label>
+              <input id="fEndDate" type="date" />
+            </div>
+          </div>
+
+          <!-- DAILY-ONLY FIELDS -->
+          <div id="dailyOnlyBlock" style="display:none;">
+            <div class="two-col">
+              <div class="field">
+                <label for="fSessionDate" data-i18n="fieldSessionDate">Climbing Date</label>
+                <input id="fSessionDate" type="date" />
+              </div>
+              <div class="field">
+                <label for="fStartTime" data-i18n="fieldStartTime">Start Time (optional)</label>
+                <input id="fStartTime" type="text" maxlength="40" data-i18n-placeholder="fieldStartTimePh" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="fSector" data-i18n="fieldSector">Sector / Sub-area (optional)</label>
+              <input id="fSector" type="text" maxlength="80" data-i18n-placeholder="fieldSectorPh" />
+            </div>
+
+            <div class="field">
+              <label for="fProblemInput" data-i18n="fieldProblems">Target Boulders / Routes</label>
+              <div class="picker-wrap">
+                <div class="chip-composer-row">
+                  <input id="fProblemInput" type="text" maxlength="80" autocomplete="off" data-i18n-placeholder="fieldProblemsPh" />
+                  <button type="button" id="addProblemBtn" class="btn btn-sm btn-secondary" data-i18n="addBtn">+ Add</button>
+                </div>
+                <div id="fProblemDropdown" class="dropdown-list"></div>
+              </div>
+              <div id="addedProblemsBox" class="added-chips"></div>
+              <div class="field-help" data-i18n="fieldProblemsHelp"></div>
+            </div>
+          </div>
+
+          <!-- MULTI-SELECT STYLES -->
+          <div class="field">
+            <label id="fStylesLabel" data-i18n="fieldStyles">Climbing Styles (multi-select)</label>
+            <div class="style-picker" id="stylePicker">
+              <button type="button" class="style-btn" data-style="boulder" data-i18n="style_boulder">Boulder</button>
+              <button type="button" class="style-btn" data-style="sport" data-i18n="style_sport">Sport</button>
+              <button type="button" class="style-btn" data-style="trad" data-i18n="style_trad">Trad</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="fNotes" data-i18n="fieldNotes">Notes (optional)</label>
+            <textarea id="fNotes" maxlength="600"></textarea>
+          </div>
+
+          <div class="field">
+            <label for="fContact" data-i18n="fieldContact">Contact Info (optional, Free Text)</label>
+            <input id="fContact" type="text" maxlength="200" data-i18n-placeholder="fieldContactPh" />
+          </div>
+
+          <!-- MULTI GROUP CODES -->
+          <div class="field">
+            <label for="fGroupCodeInput" data-i18n="fieldGroupCodes">Group Code(s)</label>
+            <div class="chip-composer-row">
+              <input id="fGroupCodeInput" type="text" maxlength="40" autocomplete="off" data-i18n-placeholder="fieldGroupCodesPh" />
+              <button type="button" id="addGroupCodeBtn" class="btn btn-sm btn-secondary" data-i18n="addBtn">+ Add</button>
+            </div>
+            <div id="addedGroupCodesBox" class="added-chips"></div>
+            <div id="formRecentGroupsBox" class="pill-list"></div>
+            <div class="field-help" data-i18n="fieldGroupCodesHelp"></div>
+          </div>
+
+          <div class="field">
+            <label for="fPasscode" data-i18n="fieldPasscode">Your Personal Edit Passcode</label>
+            <input id="fPasscode" type="text" minlength="3" maxlength="40" autocomplete="off" data-i18n-placeholder="fieldPasscodePh" />
+            <div class="field-help" data-i18n="fieldPasscodeHelp"></div>
+          </div>
+
+          <div id="formError" class="form-error"></div>
+
+          <button type="submit" id="formSubmitBtn" class="btn btn-primary"></button>
+        </form>
+      </section>
+
+      <!-- VIEW 4: PERSONAL PLANS & MATCHES -->
+      <section id="view-personal" class="view">
+        <div class="subbar">
+          <button type="button" class="back-btn" data-go-home>← <span data-i18n="backHome">Home</span></button>
+          <button type="button" class="back-btn" id="refreshPersonalBtn">↻ <span data-i18n="refreshBtn">Refresh</span></button>
+        </div>
+
+        <div class="passcode-bar">
+          <div>
+            <span data-i18n="passcodeLabel">Personal passcode:</span>
+            <span id="personalPasscodeText" class="code-mono"></span>
+          </div>
+          <button type="button" id="copyPersonalCodeBtn" class="btn btn-sm btn-secondary" data-i18n="copyBtn">Copy</button>
+        </div>
+
+        <div id="personalContainer"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Manage / Edit Modal -->
+  <div id="manageModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3 data-i18n="modalManageTitle">Manage Entry</h3>
+        <button type="button" class="modal-close" data-close-modal="manageModal">✕</button>
+      </div>
+      <div id="manageModalBody"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="/i18n.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

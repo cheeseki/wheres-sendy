@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wheres-sendy",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-01-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  }
+  // Bind your Cloudflare D1 database as "DB" once created:
+  // "d1_databases": [
+  //   {
+  //     "binding": "DB",
+  //     "database_name": "wheres-sendy-db",
+  //     "database_id": "<your-d1-database-id>"
+  //   }
+  // ]
+}

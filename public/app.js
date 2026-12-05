@@ -1,0 +1,1171 @@
+(() => {
+  const FALLBACK_CRAGS = [
+    { name: 'Red Rocks', sub: 'Nevada · Las Vegas / 红岩', popular: true, aliases: ['red rock', 'red rocks', '红岩'] },
+    { name: 'Bishop', sub: 'California · Buttermilks / Happy Boulders', popular: true, aliases: ['bishop', 'buttermilks'] },
+    { name: 'Red River Gorge', sub: 'Kentucky · RRG', popular: true, aliases: ['red river gorge', 'rrg', 'red river'] },
+    { name: 'Joshua Tree', sub: 'California · J-Tree / 约书亚树', popular: true, aliases: ['joshua tree', 'jtree', 'j-tree'] }
+  ];
+
+  const state = {
+    lang: localStorage.getItem('sendy_lang') || (navigator.language.startsWith('zh') ? 'zh' : 'en'),
+    recentGroups: JSON.parse(localStorage.getItem('sendy_recent_groups') || '[]'),
+    view: 'home',
+    formType: 'trip', // 'trip' | 'daily'
+    formReturnView: 'home',
+    cragsCatalog: FALLBACK_CRAGS,
+    problemSuggestions: [],
+    selectedCrag: null,
+    formStyles: ['boulder'],
+    formProblems: [],
+    formGroupCodes: [],
+    // Group board state
+    activeGroupCode: '',
+    groupTab: 'trips',
+    groupTrips: [],
+    groupDaily: [],
+    groupClusters: [],
+    tripFilterCrag: '',
+    tripFilterStyle: '',
+    tripFilterDate: '',
+    dailyFilterCrag: '',
+    dailyFilterDate: '',
+    dailyQuickDate: 'all',
+    dailyFilterSearch: '',
+    // Personal dashboard state
+    activePasscode: '',
+    personalTrips: [],
+    personalDaily: []
+  };
+
+  function t(key, vars = {}) {
+    const dict = window.SENDY_I18N[state.lang] || window.SENDY_I18N.en;
+    let str = dict[key] || window.SENDY_I18N.en[key] || key;
+    Object.keys(vars).forEach((k) => { str = str.replaceAll(`{${k}}`, String(vars[k])); });
+    return str;
+  }
+
+  function escapeHtml(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function isoDateOffset(days = 0) {
+    const d = new Date();
+    d.setDate(d.getDate() + days);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function fmtShort(iso) {
+    if (!iso) return '';
+    const p = iso.split('-');
+    return p.length === 3 ? `${p[1]}/${p[2]}` : iso;
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._timer);
+    el._timer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      showToast(t('copied'));
+    } catch {
+      showToast(text);
+    }
+  }
+
+  function rememberGroup(code) {
+    const c = String(code || '').trim();
+    if (!c) return;
+    state.recentGroups = [c, ...state.recentGroups.filter((x) => x.toLowerCase() !== c.toLowerCase())].slice(0, 6);
+    localStorage.setItem('sendy_recent_groups', JSON.stringify(state.recentGroups));
+    renderRecentGroups();
+  }
+
+  async function api(path, options = {}) {
+    const res = await fetch(path, {
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      ...options
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || t('errGeneric'));
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  async function loadSuggestions(groupCode = '') {
+    try {
+      const qs = groupCode ? `?group_code=${encodeURIComponent(groupCode)}` : '';
+      const res = await api(`/api/suggestions${qs}`);
+      if (res.crags) state.cragsCatalog = res.crags;
+      if (res.problems) state.problemSuggestions = res.problems;
+      renderCragPresets();
+    } catch {}
+  }
+
+  function switchView(v) {
+    state.view = v;
+    document.querySelectorAll('.view').forEach((el) => el.classList.remove('active'));
+    document.getElementById(`view-${v}`).classList.add('active');
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    if (v === 'home') renderRecentGroups();
+    if (v === 'group') renderGroupView();
+    if (v === 'personal') renderPersonalView();
+  }
+
+  function applyI18n() {
+    document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
+    document.getElementById('langEnBtn').classList.toggle('active', state.lang === 'en');
+    document.getElementById('langZhBtn').classList.toggle('active', state.lang === 'zh');
+
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      el.textContent = t(el.getAttribute('data-i18n'));
+    });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+      el.setAttribute('placeholder', t(el.getAttribute('data-i18n-placeholder')));
+    });
+
+    renderRecentGroups();
+    updateFormTexts();
+    if (state.view === 'group') renderGroupView();
+    if (state.view === 'personal') renderPersonalView();
+  }
+
+  function renderRecentGroups() {
+    const box = document.getElementById('recentGroupsBox');
+    const list = document.getElementById('recentGroupsList');
+    if (!state.recentGroups.length) {
+      box.style.display = 'none';
+      return;
+    }
+    box.style.display = 'block';
+    list.innerHTML = state.recentGroups.map((c) =>
+      `<button type="button" class="quick-pill" data-recent-group="${escapeHtml(c)}">🔒 ${escapeHtml(c)}</button>`
+    ).join('');
+    list.querySelectorAll('[data-recent-group]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const c = btn.getAttribute('data-recent-group');
+        document.getElementById('lookupCodeInput').value = c;
+        openByCode(c);
+      });
+    });
+  }
+
+  async function openByCode(code, showRefreshed = false) {
+    const trimmed = String(code || '').trim();
+    const errEl = document.getElementById('lookupError');
+    errEl.style.display = 'none';
+    if (!trimmed) {
+      errEl.textContent = t('errEnterCode');
+      errEl.style.display = 'block';
+      return false;
+    }
+
+    const btn = document.getElementById('lookupSubmitBtn');
+    btn.disabled = true;
+    btn.textContent = t('lookupChecking');
+
+    try {
+      const res = await api('/api/lookup', {
+        method: 'POST',
+        body: JSON.stringify({ code: trimmed })
+      });
+
+      if (res.mode === 'group') {
+        state.activeGroupCode = res.group_code || trimmed;
+        state.groupTrips = res.trips || [];
+        state.groupDaily = res.daily_plans || [];
+        state.groupClusters = res.problem_clusters || [];
+        state.problemSuggestions = res.problem_suggestions || [];
+        rememberGroup(state.activeGroupCode);
+        loadSuggestions(state.activeGroupCode);
+        if (!state.groupTrips.length && state.groupDaily.length) {
+          state.groupTab = 'daily';
+        }
+        switchView('group');
+        if (showRefreshed) showToast(t('toastRefreshed'));
+        return true;
+      }
+
+      state.activePasscode = trimmed;
+      state.personalTrips = res.trips || [];
+      state.personalDaily = res.daily_plans || [];
+      switchView('personal');
+      if (showRefreshed) showToast(t('toastRefreshed'));
+      return true;
+    } catch (err) {
+      errEl.textContent = err.status === 404 ? t('errCodeNotFound') : err.message;
+      errEl.style.display = 'block';
+      return false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = t('lookupBtn');
+    }
+  }
+
+  // ---- GROUP BOARD VIEW ----
+  function renderGroupView() {
+    document.getElementById('groupTitle').textContent = `🔒 ${t('groupHeaderTitle', { code: state.activeGroupCode })}`;
+    document.getElementById('groupTabTrips').classList.toggle('active', state.groupTab === 'trips');
+    document.getElementById('groupTabDaily').classList.toggle('active', state.groupTab === 'daily');
+    document.getElementById('groupTripsPanel').style.display = state.groupTab === 'trips' ? 'block' : 'none';
+    document.getElementById('groupDailyPanel').style.display = state.groupTab === 'daily' ? 'block' : 'none';
+
+    renderGroupTrips();
+    renderGroupDaily();
+  }
+
+  function populateCragSelect(selectEl, items, currentValue) {
+    const map = new Map();
+    items.forEach((it) => {
+      const name = (it.crag || '').trim();
+      if (!name) return;
+      const key = name.toLowerCase();
+      if (!map.has(key)) map.set(key, { name, count: 1 });
+      else map.get(key).count += 1;
+    });
+    const sorted = Array.from(map.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    let validVal = currentValue;
+    if (validVal && !sorted.some((x) => x.name.toLowerCase() === validVal.toLowerCase())) validVal = '';
+    const allLabel = items.length ? `${t('filterAllCrags')} (${items.length})` : t('filterAllCrags');
+    selectEl.innerHTML = [
+      `<option value="">${escapeHtml(allLabel)}</option>`,
+      ...sorted.map((c) =>
+        `<option value="${escapeHtml(c.name)}" ${c.name.toLowerCase() === validVal.toLowerCase() ? 'selected' : ''}>${escapeHtml(c.name)} (${c.count})</option>`
+      )
+    ].join('');
+    return validVal;
+  }
+
+  function renderStylePills(styles) {
+    return (styles || []).map((s) =>
+      `<span class="style-pill style-${escapeHtml(s)}">${escapeHtml(t(`style_${s}`))}</span>`
+    ).join('');
+  }
+
+  function renderGroupTrips() {
+    state.tripFilterCrag = populateCragSelect(document.getElementById('tripFilterCrag'), state.groupTrips, state.tripFilterCrag);
+
+    const hasFilters = Boolean(state.tripFilterCrag || state.tripFilterStyle || state.tripFilterDate);
+    document.getElementById('tripClearFiltersBtn').style.display = hasFilters ? 'inline-flex' : 'none';
+
+    const filtered = state.groupTrips.filter((tr) => {
+      if (state.tripFilterCrag && tr.crag.toLowerCase() !== state.tripFilterCrag.toLowerCase()) return false;
+      if (state.tripFilterStyle && !(tr.styles || []).includes(state.tripFilterStyle)) return false;
+      if (state.tripFilterDate && (tr.start_date > state.tripFilterDate || tr.end_date < state.tripFilterDate)) return false;
+      return true;
+    });
+
+    document.getElementById('groupTripsCount').textContent = filtered.length;
+    const container = document.getElementById('groupTripsList');
+
+    if (!filtered.length) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-emoji">${hasFilters ? '🔍' : '🗺️'}</div>
+          <h3>${escapeHtml(t(hasFilters ? 'emptyFilterTitle' : 'emptyTripsTitle'))}</h3>
+          <p>${escapeHtml(t(hasFilters ? 'emptyFilterSub' : 'emptyTripsSub'))}</p>
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = filtered.map((tr) => `
+      <article class="plan-card">
+        <div class="card-top">
+          <span class="climber-name">🧗 ${escapeHtml(tr.climber_name)}</span>
+          <span class="date-badge">📅 ${fmtShort(tr.start_date)} → ${fmtShort(tr.end_date)}</span>
+        </div>
+        <div class="badge-group" style="margin-bottom:6px;">
+          <span class="crag-badge">⛰️ ${escapeHtml(tr.crag)}</span>
+        </div>
+        <div class="style-row">${renderStylePills(tr.styles)}</div>
+        ${tr.overlapping_names && tr.overlapping_names.length ? `
+          <div class="overlap-banner">👥 ${escapeHtml(t('overlapsWith', { names: tr.overlapping_names.join(', ') }))}</div>
+        ` : ''}
+        ${tr.notes ? `<p class="notes-text">${escapeHtml(tr.notes)}</p>` : ''}
+        ${tr.contact ? `
+          <div class="contact-row">
+            <span>${escapeHtml(t('contactLabel'))}: ${escapeHtml(tr.contact)}</span>
+            <button type="button" class="btn btn-sm btn-secondary" data-copy="${escapeHtml(tr.contact)}">${escapeHtml(t('copyContact'))}</button>
+          </div>
+        ` : ''}
+        <div class="card-footer">
+          <div class="group-tags-small">
+            ${(tr.group_codes || []).map((gc) => `<span class="group-tag-mini">🔒 ${escapeHtml(gc)}</span>`).join('')}
+          </div>
+          <button type="button" class="btn btn-sm btn-secondary" data-manage-trip="${escapeHtml(tr.id)}">🔑 ${escapeHtml(t('editAuthorBtn'))}</button>
+        </div>
+      </article>
+    `).join('');
+
+    container.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', () => copyText(b.getAttribute('data-copy'))));
+    container.querySelectorAll('[data-manage-trip]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const item = state.groupTrips.find((x) => x.id === b.getAttribute('data-manage-trip'));
+        if (item) openManageModal('trip', item, true);
+      });
+    });
+  }
+
+  function renderGroupDaily() {
+    state.dailyFilterCrag = populateCragSelect(document.getElementById('dailyFilterCrag'), state.groupDaily, state.dailyFilterCrag);
+
+    const activeDate =
+      state.dailyQuickDate === 'today' ? isoDateOffset(0) :
+      state.dailyQuickDate === 'tomorrow' ? isoDateOffset(1) :
+      state.dailyFilterDate;
+
+    const q = state.dailyFilterSearch.trim().toLowerCase();
+    const hasFilters = Boolean(state.dailyFilterCrag || activeDate || q);
+    document.getElementById('dailyClearFiltersBtn').style.display = hasFilters ? 'inline-block' : 'none';
+
+    document.querySelectorAll('[data-quick-date]').forEach((chip) => {
+      chip.classList.toggle('active', chip.getAttribute('data-quick-date') === state.dailyQuickDate && !state.dailyFilterDate);
+    });
+
+    const filtered = state.groupDaily.filter((pl) => {
+      if (state.dailyFilterCrag && pl.crag.toLowerCase() !== state.dailyFilterCrag.toLowerCase()) return false;
+      if (activeDate && pl.session_date !== activeDate) return false;
+      if (q) {
+        const hay = `${pl.climber_name} ${pl.crag} ${pl.sector} ${(pl.problems || []).join(' ')} ${pl.notes}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    document.getElementById('groupDailyCount').textContent = filtered.length;
+
+    // Problem clusters highlight
+    const clustersBox = document.getElementById('groupClustersBox');
+    const filteredClusters = state.groupClusters.filter((cl) => {
+      if (state.dailyFilterCrag && cl.crag.toLowerCase() !== state.dailyFilterCrag.toLowerCase()) return false;
+      if (activeDate && cl.session_date !== activeDate) return false;
+      if (q && !`${cl.label} ${cl.crag} ${cl.members.map((m) => m.climber_name).join(' ')}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    if (filteredClusters.length) {
+      clustersBox.style.display = 'block';
+      clustersBox.innerHTML = `
+        <div class="clusters-card">
+          <h3>🎯 ${escapeHtml(t('clustersTitle'))}</h3>
+          <p>${escapeHtml(t('clustersSub'))}</p>
+          ${filteredClusters.map((cl) => `
+            <div class="cluster-item">
+              <div class="cluster-top">
+                <span class="cluster-problem">🪨 ${escapeHtml(cl.label)}</span>
+                <span class="cluster-date">${fmtShort(cl.session_date)} · ${escapeHtml(cl.crag)}</span>
+              </div>
+              <div class="cluster-members">
+                👥 ${cl.members.map((m) => escapeHtml(m.climber_name)).join(' · ')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    } else {
+      clustersBox.style.display = 'none';
+    }
+
+    const container = document.getElementById('groupDailyList');
+    if (!filtered.length) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-emoji">${hasFilters ? '🔍' : '🪨'}</div>
+          <h3>${escapeHtml(t(hasFilters ? 'emptyFilterTitle' : 'emptyDailyTitle'))}</h3>
+          <p>${escapeHtml(t(hasFilters ? 'emptyFilterSub' : 'emptyDailySub'))}</p>
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = filtered.map((pl) => {
+      const matchedSet = new Set((pl.matched_problem_names || []).map((x) => x.toLowerCase()));
+      return `
+        <article class="plan-card">
+          <div class="card-top">
+            <span class="climber-name">🧗 ${escapeHtml(pl.climber_name)}</span>
+            <span class="date-badge">📅 ${fmtShort(pl.session_date)}${pl.start_time ? ` · ${escapeHtml(pl.start_time)}` : ''}</span>
+          </div>
+          <div class="badge-group" style="margin-bottom:6px;">
+            <span class="crag-badge">⛰️ ${escapeHtml(pl.crag)}${pl.sector ? ` · ${escapeHtml(pl.sector)}` : ''}</span>
+          </div>
+          <div class="problems-row">
+            ${(pl.problems || []).map((p) => {
+              const isM = matchedSet.has(p.toLowerCase());
+              return `<span class="problem-pill ${isM ? 'matched' : ''}">${isM ? '🎯 ' : '🪨 '}${escapeHtml(p)}</span>`;
+            }).join('')}
+          </div>
+          ${pl.styles && pl.styles.length ? `<div class="style-row">${renderStylePills(pl.styles)}</div>` : ''}
+          ${pl.notes ? `<p class="notes-text">${escapeHtml(pl.notes)}</p>` : ''}
+          ${pl.contact ? `
+            <div class="contact-row">
+              <span>${escapeHtml(t('contactLabel'))}: ${escapeHtml(pl.contact)}</span>
+              <button type="button" class="btn btn-sm btn-secondary" data-copy="${escapeHtml(pl.contact)}">${escapeHtml(t('copyContact'))}</button>
+            </div>
+          ` : ''}
+          <div class="card-footer">
+            <div class="group-tags-small">
+              ${(pl.group_codes || []).map((gc) => `<span class="group-tag-mini">🔒 ${escapeHtml(gc)}</span>`).join('')}
+            </div>
+            <button type="button" class="btn btn-sm btn-secondary" data-manage-daily="${escapeHtml(pl.id)}">🔑 ${escapeHtml(t('editAuthorBtn'))}</button>
+          </div>
+        </article>
+      `;
+    }).join('');
+
+    container.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', () => copyText(b.getAttribute('data-copy'))));
+    container.querySelectorAll('[data-manage-daily]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const item = state.groupDaily.find((x) => x.id === b.getAttribute('data-manage-daily'));
+        if (item) openManageModal('daily', item, true);
+      });
+    });
+  }
+
+  // ---- PERSONAL VIEW ----
+  function renderPersonalView() {
+    document.getElementById('personalPasscodeText').textContent = state.activePasscode;
+    const container = document.getElementById('personalContainer');
+    const blocks = [];
+
+    state.personalDaily.forEach(({ plan, matches }) => {
+      blocks.push(`
+        <div style="margin-bottom:24px;">
+          <article class="plan-card my-summary-card">
+            <div class="card-top">
+              <span class="date-badge">🪨 ${escapeHtml(t('yourDailyBadge'))} · ${fmtShort(plan.session_date)}</span>
+              <span class="crag-badge">⛰️ ${escapeHtml(plan.crag)}${plan.sector ? ` · ${escapeHtml(plan.sector)}` : ''}</span>
+            </div>
+            <div class="climber-name" style="margin-bottom:6px;">${escapeHtml(plan.climber_name)}</div>
+            <div class="problems-row">
+              ${(plan.problems || []).map((p) => `<span class="problem-pill">🪨 ${escapeHtml(p)}</span>`).join('')}
+            </div>
+            ${plan.styles && plan.styles.length ? `<div class="style-row">${renderStylePills(plan.styles)}</div>` : ''}
+            ${plan.notes ? `<p class="notes-text">${escapeHtml(plan.notes)}</p>` : ''}
+            <div class="card-footer">
+              <div class="group-tags-small">
+                ${(plan.group_codes || []).map((gc) => `<button type="button" class="group-tag-mini" data-jump-group="${escapeHtml(gc)}">🔒 ${escapeHtml(gc)} →</button>`).join('')}
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn btn-sm btn-secondary" data-p-edit-daily="${escapeHtml(plan.id)}">✏️ ${escapeHtml(t('editBtn'))}</button>
+                <button type="button" class="btn btn-sm btn-danger" data-p-del-daily="${escapeHtml(plan.id)}">${escapeHtml(t('deleteBtn'))}</button>
+              </div>
+            </div>
+          </article>
+
+          <div class="section-heading">🎯 ${escapeHtml(t('dailyMatchesHeading', { n: matches.length, date: fmtShort(plan.session_date) }))}</div>
+          ${!matches.length ? `<div class="empty-state"><p>${escapeHtml(t('noDailyMatchesText'))}</p></div>` : `
+            <div class="card-list">
+              ${matches.map((m) => {
+                const badgeCls = m.match_kind === 'exact' ? 'match-exact' : m.match_kind === 'fuzzy' ? 'match-fuzzy' : 'match-area';
+                const badgeTxt = m.match_kind === 'exact' ? t('matchExact') : m.match_kind === 'fuzzy' ? t('matchFuzzy') : t('matchSameArea');
+                const matchedB = new Set((m.matched_problems || []).map((x) => x.b.toLowerCase()));
+                return `
+                  <article class="plan-card">
+                    <div class="card-top">
+                      <span class="climber-name">🧗 ${escapeHtml(m.plan.climber_name)}</span>
+                      <span class="match-badge ${badgeCls}">${escapeHtml(badgeTxt)}</span>
+                    </div>
+                    <div class="meta-row">
+                      <span>⛰️ ${escapeHtml(m.plan.crag)}${m.plan.sector ? ` · ${escapeHtml(m.plan.sector)}` : ''}</span>
+                      ${m.plan.start_time ? `<span>⏰ ${escapeHtml(m.plan.start_time)}</span>` : ''}
+                    </div>
+                    <div class="problems-row">
+                      ${(m.plan.problems || []).map((p) => {
+                        const hit = matchedB.has(p.toLowerCase());
+                        return `<span class="problem-pill ${hit ? 'matched' : ''}">${hit ? '🎯 ' : '🪨 '}${escapeHtml(p)}</span>`;
+                      }).join('')}
+                    </div>
+                    ${m.plan.notes ? `<p class="notes-text">${escapeHtml(m.plan.notes)}</p>` : ''}
+                    ${m.plan.contact ? `
+                      <div class="contact-row">
+                        <span>${escapeHtml(t('contactLabel'))}: ${escapeHtml(m.plan.contact)}</span>
+                        <button type="button" class="btn btn-sm btn-secondary" data-copy="${escapeHtml(m.plan.contact)}">${escapeHtml(t('copyContact'))}</button>
+                      </div>
+                    ` : ''}
+                  </article>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `);
+    });
+
+    state.personalTrips.forEach(({ trip, overlaps }) => {
+      blocks.push(`
+        <div style="margin-bottom:24px;">
+          <article class="plan-card my-summary-card">
+            <div class="card-top">
+              <span class="date-badge">🗺️ ${escapeHtml(t('yourTripBadge'))} · ${fmtShort(trip.start_date)} → ${fmtShort(trip.end_date)}</span>
+              <span class="crag-badge">⛰️ ${escapeHtml(trip.crag)}</span>
+            </div>
+            <div class="climber-name" style="margin-bottom:4px;">${escapeHtml(trip.climber_name)}</div>
+            <div class="style-row">${renderStylePills(trip.styles)}</div>
+            ${trip.notes ? `<p class="notes-text">${escapeHtml(trip.notes)}</p>` : ''}
+            <div class="card-footer">
+              <div class="group-tags-small">
+                ${(trip.group_codes || []).map((gc) => `<button type="button" class="group-tag-mini" data-jump-group="${escapeHtml(gc)}">🔒 ${escapeHtml(gc)} →</button>`).join('')}
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn btn-sm btn-secondary" data-p-edit-trip="${escapeHtml(trip.id)}">✏️ ${escapeHtml(t('editBtn'))}</button>
+                <button type="button" class="btn btn-sm btn-danger" data-p-del-trip="${escapeHtml(trip.id)}">${escapeHtml(t('deleteBtn'))}</button>
+              </div>
+            </div>
+          </article>
+
+          <div class="section-heading">👥 ${escapeHtml(t('overlapsHeading', { n: overlaps.length }))}</div>
+          ${!overlaps.length ? `<div class="empty-state"><p>${escapeHtml(t('noOverlapsText'))}</p></div>` : `
+            <div class="card-list">
+              ${overlaps.map((ov) => `
+                <article class="plan-card">
+                  <div class="card-top">
+                    <span class="climber-name">🧗 ${escapeHtml(ov.trip.climber_name)}</span>
+                    <span class="date-badge">${escapeHtml(t('overlapDaysLabel', { start: fmtShort(ov.overlap_start), end: fmtShort(ov.overlap_end), n: ov.overlap_days }))}</span>
+                  </div>
+                  <div class="meta-row">
+                    <span>⛰️ ${escapeHtml(ov.trip.crag)}</span>
+                    <span>📅 ${fmtShort(ov.trip.start_date)} → ${fmtShort(ov.trip.end_date)}</span>
+                  </div>
+                  <div class="style-row">${renderStylePills(ov.trip.styles)}</div>
+                  ${ov.trip.notes ? `<p class="notes-text">${escapeHtml(ov.trip.notes)}</p>` : ''}
+                  ${ov.trip.contact ? `
+                    <div class="contact-row">
+                      <span>${escapeHtml(t('contactLabel'))}: ${escapeHtml(ov.trip.contact)}</span>
+                      <button type="button" class="btn btn-sm btn-secondary" data-copy="${escapeHtml(ov.trip.contact)}">${escapeHtml(t('copyContact'))}</button>
+                    </div>
+                  ` : ''}
+                </article>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      `);
+    });
+
+    if (!blocks.length) {
+      switchView('home');
+      return;
+    }
+
+    container.innerHTML = blocks.join('');
+    container.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', () => copyText(b.getAttribute('data-copy'))));
+    container.querySelectorAll('[data-jump-group]').forEach((b) => b.addEventListener('click', () => openByCode(b.getAttribute('data-jump-group'))));
+    container.querySelectorAll('[data-p-edit-trip]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const e = state.personalTrips.find((x) => x.trip.id === b.getAttribute('data-p-edit-trip'));
+        if (e) openManageModal('trip', e.trip, false);
+      });
+    });
+    container.querySelectorAll('[data-p-edit-daily]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const e = state.personalDaily.find((x) => x.plan.id === b.getAttribute('data-p-edit-daily'));
+        if (e) openManageModal('daily', e.plan, false);
+      });
+    });
+    container.querySelectorAll('[data-p-del-trip]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        if (!window.confirm(t('confirmDelete'))) return;
+        await api(`/api/trips/${b.getAttribute('data-p-del-trip')}`, { method: 'DELETE', body: JSON.stringify({ passcode: state.activePasscode }) });
+        showToast(t('toastDeleted'));
+        await openByCode(state.activePasscode);
+      });
+    });
+    container.querySelectorAll('[data-p-del-daily]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        if (!window.confirm(t('confirmDelete'))) return;
+        await api(`/api/daily/${b.getAttribute('data-p-del-daily')}`, { method: 'DELETE', body: JSON.stringify({ passcode: state.activePasscode }) });
+        showToast(t('toastDeleted'));
+        await openByCode(state.activePasscode);
+      });
+    });
+  }
+
+  // ---- CREATE FORM ----
+  function updateFormTexts() {
+    const isTrip = state.formType === 'trip';
+    document.getElementById('formHeaderTitle').textContent = t(isTrip ? 'formTripHeader' : 'formDailyHeader');
+    document.getElementById('formHeaderSub').textContent = t(isTrip ? 'formTripSub' : 'formDailySub');
+    document.getElementById('tripDatesBlock').style.display = isTrip ? 'grid' : 'none';
+    document.getElementById('dailyOnlyBlock').style.display = isTrip ? 'none' : 'block';
+    document.getElementById('fStylesLabel').textContent = t(isTrip ? 'fieldStyles' : 'fieldStylesOptional');
+    document.getElementById('fNotes').setAttribute('placeholder', t(isTrip ? 'fieldNotesTripPh' : 'fieldNotesDailyPh'));
+    document.getElementById('formSubmitBtn').textContent = t(isTrip ? 'submitTripBtn' : 'submitDailyBtn');
+    renderStyleButtons();
+    renderCragPresets();
+    renderAddedProblems();
+    renderAddedGroupCodes();
+  }
+
+  function renderStyleButtons() {
+    document.querySelectorAll('#stylePicker .style-btn').forEach((btn) => {
+      const s = btn.getAttribute('data-style');
+      btn.className = `style-btn ${state.formStyles.includes(s) ? `active-${s}` : ''}`;
+    });
+  }
+
+  function renderCragPresets() {
+    const selectedBox = document.getElementById('fSelectedCrag');
+    const searchWrap = document.getElementById('fCragSearchWrap');
+    const presetsEl = document.getElementById('fCragPresets');
+
+    if (state.selectedCrag && state.selectedCrag.name) {
+      document.getElementById('fSelectedCragName').textContent = `⛰️ ${state.selectedCrag.name}`;
+      document.getElementById('fSelectedCragSub').textContent = state.selectedCrag.sub || '';
+      selectedBox.style.display = 'flex';
+      searchWrap.style.display = 'none';
+      presetsEl.style.display = 'none';
+    } else {
+      selectedBox.style.display = 'none';
+      searchWrap.style.display = 'block';
+      presetsEl.style.display = 'flex';
+      const pop = state.cragsCatalog.filter((c) => c.popular).slice(0, 4);
+      presetsEl.innerHTML = pop.map((c) =>
+        `<button type="button" class="preset-chip" data-pick-crag="${escapeHtml(c.name)}" data-pick-sub="${escapeHtml(c.sub || '')}">${escapeHtml(c.name)}</button>`
+      ).join('');
+    }
+  }
+
+  function renderCragDropdown(query) {
+    const dd = document.getElementById('fCragDropdown');
+    const q = query.trim().toLowerCase();
+    const list = state.cragsCatalog;
+    const matches = !q ? list.slice(0, 8) : list.filter((c) => {
+      const hay = `${c.name} ${c.sub || ''} ${(c.aliases || []).join(' ')}`.toLowerCase();
+      return hay.includes(q);
+    });
+    const exact = matches.some((m) => m.name.toLowerCase() === q);
+    const items = matches.map((m) => ({ name: m.name, sub: m.sub || '', custom: false }));
+    if (query.trim() && !exact) {
+      items.push({ name: query.trim(), sub: t('customCragSub'), label: t('useCustomCrag', { q: query.trim() }), custom: true });
+    }
+    if (!items.length) { dd.classList.remove('open'); return; }
+
+    dd.innerHTML = items.map((it) => `
+      <button type="button" class="dropdown-opt" data-dd-crag="${escapeHtml(it.name)}" data-dd-sub="${escapeHtml(it.sub)}">
+        <span class="dropdown-opt-title">${it.custom ? `＋ ${escapeHtml(it.label)}` : `⛰️ ${escapeHtml(it.name)}`}</span>
+        ${it.sub ? `<span class="dropdown-opt-sub">${escapeHtml(it.sub)}</span>` : ''}
+      </button>
+    `).join('');
+    dd.classList.add('open');
+  }
+
+  function renderProblemDropdown(query) {
+    const dd = document.getElementById('fProblemDropdown');
+    const q = query.trim().toLowerCase();
+    if (!state.problemSuggestions.length) { dd.classList.remove('open'); return; }
+    const filtered = state.problemSuggestions.filter((p) => {
+      if (state.formProblems.some((x) => x.toLowerCase() === p.toLowerCase())) return false;
+      return !q || p.toLowerCase().includes(q);
+    }).slice(0, 6);
+    if (!filtered.length) { dd.classList.remove('open'); return; }
+
+    dd.innerHTML = filtered.map((p) => `
+      <button type="button" class="dropdown-opt" data-dd-prob="${escapeHtml(p)}">
+        <span class="dropdown-opt-title">🪨 ${escapeHtml(p)}</span>
+      </button>
+    `).join('');
+    dd.classList.add('open');
+  }
+
+  function addProblemFromInput() {
+    const inp = document.getElementById('fProblemInput');
+    const parts = inp.value.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
+    parts.forEach((p) => {
+      if (!state.formProblems.some((x) => x.toLowerCase() === p.toLowerCase())) {
+        state.formProblems.push(p);
+      }
+    });
+    inp.value = '';
+    document.getElementById('fProblemDropdown').classList.remove('open');
+    renderAddedProblems();
+  }
+
+  function renderAddedProblems() {
+    const box = document.getElementById('addedProblemsBox');
+    box.innerHTML = state.formProblems.map((p, i) => `
+      <span class="added-chip">🪨 ${escapeHtml(p)} <button type="button" data-rm-prob="${i}">×</button></span>
+    `).join('');
+  }
+
+  function addGroupCodeFromInput(explicit = null) {
+    const inp = document.getElementById('fGroupCodeInput');
+    const raw = explicit !== null ? explicit : inp.value;
+    const parts = raw.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
+    parts.forEach((c) => {
+      if (!state.formGroupCodes.some((x) => x.toLowerCase() === c.toLowerCase())) {
+        state.formGroupCodes.push(c);
+      }
+    });
+    if (explicit === null) inp.value = '';
+    renderAddedGroupCodes();
+    if (state.formGroupCodes.length) loadSuggestions(state.formGroupCodes[0]);
+  }
+
+  function renderAddedGroupCodes() {
+    const box = document.getElementById('addedGroupCodesBox');
+    box.innerHTML = state.formGroupCodes.map((c, i) => `
+      <span class="added-chip">🔒 ${escapeHtml(c)} <button type="button" data-rm-gc="${i}">×</button></span>
+    `).join('');
+
+    const recBox = document.getElementById('formRecentGroupsBox');
+    const remaining = state.recentGroups.filter((r) => !state.formGroupCodes.some((x) => x.toLowerCase() === r.toLowerCase()));
+    recBox.innerHTML = remaining.map((r) =>
+      `<button type="button" class="quick-pill" data-add-rec-gc="${escapeHtml(r)}">＋ ${escapeHtml(r)}</button>`
+    ).join('');
+  }
+
+  function openEntryForm(type, { presetGroup = '', returnView = 'home' } = {}) {
+    state.formType = type;
+    state.formReturnView = returnView;
+    document.getElementById('entryForm').reset();
+    document.getElementById('formError').style.display = 'none';
+    state.selectedCrag = null;
+    state.formStyles = ['boulder'];
+    state.formProblems = [];
+    state.formGroupCodes = presetGroup ? [presetGroup] : [];
+    document.getElementById('fStartDate').value = isoDateOffset(2);
+    document.getElementById('fEndDate').value = isoDateOffset(6);
+    document.getElementById('fSessionDate').value = isoDateOffset(1);
+    updateFormTexts();
+    if (presetGroup) loadSuggestions(presetGroup);
+    switchView('form');
+  }
+
+  // ---- MANAGE MODAL ----
+  function openManageModal(type, item, requirePasscode) {
+    const body = document.getElementById('manageModalBody');
+    const isTrip = type === 'trip';
+    const stylesSet = new Set(item.styles || []);
+
+    body.innerHTML = `
+      ${requirePasscode ? `<p style="margin:0 0 12px;font-size:13px;color:var(--text-muted);">${escapeHtml(t('authorPrompt'))}</p>` : ''}
+      <div id="manageError" class="form-error"></div>
+      <form id="manageForm">
+        ${requirePasscode ? `
+          <div class="field">
+            <label for="mPasscode">${escapeHtml(t('authorPasscodeLabel'))}</label>
+            <input id="mPasscode" type="password" required placeholder="••••••" />
+          </div>
+        ` : ''}
+        <div class="field">
+          <label for="mName">${escapeHtml(t('fieldClimberName'))}</label>
+          <input id="mName" type="text" value="${escapeHtml(item.climber_name)}" required />
+        </div>
+        <div class="field">
+          <label for="mCrag">${escapeHtml(t('fieldCrag'))}</label>
+          <input id="mCrag" type="text" value="${escapeHtml(item.crag)}" required />
+        </div>
+        ${isTrip ? `
+          <div class="two-col">
+            <div class="field">
+              <label for="mStart">${escapeHtml(t('fieldStartDate'))}</label>
+              <input id="mStart" type="date" value="${escapeHtml(item.start_date)}" required />
+            </div>
+            <div class="field">
+              <label for="mEnd">${escapeHtml(t('fieldEndDate'))}</label>
+              <input id="mEnd" type="date" value="${escapeHtml(item.end_date)}" required />
+            </div>
+          </div>
+        ` : `
+          <div class="two-col">
+            <div class="field">
+              <label for="mDate">${escapeHtml(t('fieldSessionDate'))}</label>
+              <input id="mDate" type="date" value="${escapeHtml(item.session_date)}" required />
+            </div>
+            <div class="field">
+              <label for="mSector">${escapeHtml(t('fieldSector'))}</label>
+              <input id="mSector" type="text" value="${escapeHtml(item.sector || '')}" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="mProblems">${escapeHtml(t('fieldProblems'))}</label>
+            <input id="mProblems" type="text" value="${escapeHtml((item.problems || []).join(', '))}" required />
+          </div>
+        `}
+        <div class="field">
+          <label>${escapeHtml(t('fieldStyles'))}</label>
+          <div class="style-picker" id="mStylePicker">
+            ${['boulder', 'sport', 'trad'].map((s) =>
+              `<button type="button" class="style-btn ${stylesSet.has(s) ? `active-${s}` : ''}" data-m-style="${s}">${escapeHtml(t(`style_${s}`))}</button>`
+            ).join('')}
+          </div>
+        </div>
+        <div class="field">
+          <label for="mGroupCodes">${escapeHtml(t('fieldGroupCodes'))}</label>
+          <input id="mGroupCodes" type="text" value="${escapeHtml((item.group_codes || []).join(', '))}" required />
+        </div>
+        <div class="field">
+          <label for="mNotes">${escapeHtml(t('fieldNotes'))}</label>
+          <textarea id="mNotes">${escapeHtml(item.notes || '')}</textarea>
+        </div>
+        <div class="field">
+          <label for="mContact">${escapeHtml(t('fieldContact'))}</label>
+          <input id="mContact" type="text" value="${escapeHtml(item.contact || '')}" />
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <button type="submit" class="btn btn-primary">${escapeHtml(t('saveBtn'))}</button>
+          <button type="button" id="mDeleteBtn" class="btn btn-danger">${escapeHtml(t('deleteBtn'))}</button>
+        </div>
+      </form>
+    `;
+
+    const mStyles = new Set(item.styles || []);
+    body.querySelectorAll('[data-m-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const s = btn.getAttribute('data-m-style');
+        if (mStyles.has(s)) mStyles.delete(s); else mStyles.add(s);
+        btn.className = `style-btn ${mStyles.has(s) ? `active-${s}` : ''}`;
+      });
+    });
+
+    const errEl = document.getElementById('manageError');
+    const getCode = () => (requirePasscode ? document.getElementById('mPasscode').value.trim() : state.activePasscode);
+    const endpoint = isTrip ? `/api/trips/${item.id}` : `/api/daily/${item.id}`;
+
+    document.getElementById('manageForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errEl.style.display = 'none';
+      const payload = {
+        passcode: getCode(),
+        climber_name: document.getElementById('mName').value.trim(),
+        crag: document.getElementById('mCrag').value.trim(),
+        styles: Array.from(mStyles),
+        group_codes: document.getElementById('mGroupCodes').value.split(/[,，]+/).map((s) => s.trim()).filter(Boolean),
+        notes: document.getElementById('mNotes').value.trim(),
+        contact: document.getElementById('mContact').value.trim()
+      };
+      if (isTrip) {
+        payload.start_date = document.getElementById('mStart').value;
+        payload.end_date = document.getElementById('mEnd').value;
+      } else {
+        payload.session_date = document.getElementById('mDate').value;
+        payload.sector = document.getElementById('mSector').value.trim();
+        payload.problems = document.getElementById('mProblems').value.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
+      }
+
+      try {
+        await api(endpoint, { method: 'PUT', body: JSON.stringify(payload) });
+        document.getElementById('manageModal').classList.remove('open');
+        showToast(t('toastSaved'));
+        if (state.view === 'group') await openByCode(state.activeGroupCode);
+        else await openByCode(state.activePasscode);
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    });
+
+    document.getElementById('mDeleteBtn').addEventListener('click', async () => {
+      errEl.style.display = 'none';
+      const code = getCode();
+      if (!code) { errEl.textContent = t('errEnterCode'); errEl.style.display = 'block'; return; }
+      if (!window.confirm(t('confirmDelete'))) return;
+      try {
+        await api(endpoint, { method: 'DELETE', body: JSON.stringify({ passcode: code }) });
+        document.getElementById('manageModal').classList.remove('open');
+        showToast(t('toastDeleted'));
+        if (state.view === 'group') {
+          const ok = await openByCode(state.activeGroupCode);
+          if (!ok) switchView('home');
+        } else {
+          const ok = await openByCode(state.activePasscode);
+          if (!ok) switchView('home');
+        }
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    });
+
+    document.getElementById('manageModal').classList.add('open');
+  }
+
+  function bindEvents() {
+    document.getElementById('brandHomeBtn').addEventListener('click', () => switchView('home'));
+    document.querySelectorAll('[data-go-home]').forEach((b) => b.addEventListener('click', () => switchView('home')));
+    document.getElementById('formBackBtn').addEventListener('click', () => switchView(state.formReturnView));
+
+    document.querySelectorAll('.lang-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.lang = b.getAttribute('data-lang');
+        localStorage.setItem('sendy_lang', state.lang);
+        applyI18n();
+      });
+    });
+
+    // Home actions
+    document.getElementById('lookupForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      openByCode(document.getElementById('lookupCodeInput').value);
+    });
+    document.getElementById('openTripFormBtn').addEventListener('click', () => openEntryForm('trip', { returnView: 'home' }));
+    document.getElementById('openDailyFormBtn').addEventListener('click', () => openEntryForm('daily', { returnView: 'home' }));
+
+    // Group view actions
+    document.getElementById('refreshGroupBtn').addEventListener('click', () => openByCode(state.activeGroupCode, true));
+    document.getElementById('groupPostTripBtn').addEventListener('click', () => openEntryForm('trip', { presetGroup: state.activeGroupCode, returnView: 'group' }));
+    document.getElementById('groupPostDailyBtn').addEventListener('click', () => openEntryForm('daily', { presetGroup: state.activeGroupCode, returnView: 'group' }));
+    document.querySelectorAll('[data-group-tab]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.groupTab = b.getAttribute('data-group-tab');
+        renderGroupView();
+      });
+    });
+
+    // Trip filters
+    document.getElementById('tripFilterCrag').addEventListener('change', (e) => { state.tripFilterCrag = e.target.value; renderGroupTrips(); });
+    document.getElementById('tripFilterStyle').addEventListener('change', (e) => { state.tripFilterStyle = e.target.value; renderGroupTrips(); });
+    document.getElementById('tripFilterDate').addEventListener('change', (e) => { state.tripFilterDate = e.target.value; renderGroupTrips(); });
+    document.getElementById('tripClearFiltersBtn').addEventListener('click', () => {
+      state.tripFilterCrag = ''; state.tripFilterStyle = ''; state.tripFilterDate = '';
+      document.getElementById('tripFilterStyle').value = '';
+      document.getElementById('tripFilterDate').value = '';
+      renderGroupTrips();
+    });
+
+    // Daily filters
+    document.querySelectorAll('[data-quick-date]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.dailyQuickDate = b.getAttribute('data-quick-date');
+        state.dailyFilterDate = '';
+        document.getElementById('dailyFilterDate').value = '';
+        renderGroupDaily();
+      });
+    });
+    document.getElementById('dailyFilterCrag').addEventListener('change', (e) => { state.dailyFilterCrag = e.target.value; renderGroupDaily(); });
+    document.getElementById('dailyFilterDate').addEventListener('change', (e) => {
+      state.dailyFilterDate = e.target.value;
+      state.dailyQuickDate = 'custom';
+      renderGroupDaily();
+    });
+    document.getElementById('dailyFilterSearch').addEventListener('input', (e) => { state.dailyFilterSearch = e.target.value; renderGroupDaily(); });
+    document.getElementById('dailyClearFiltersBtn').addEventListener('click', () => {
+      state.dailyFilterCrag = ''; state.dailyFilterDate = ''; state.dailyQuickDate = 'all'; state.dailyFilterSearch = '';
+      document.getElementById('dailyFilterDate').value = '';
+      document.getElementById('dailyFilterSearch').value = '';
+      renderGroupDaily();
+    });
+
+    // Personal view actions
+    document.getElementById('refreshPersonalBtn').addEventListener('click', () => openByCode(state.activePasscode, true));
+    document.getElementById('copyPersonalCodeBtn').addEventListener('click', () => copyText(state.activePasscode));
+
+    // Form crag autocomplete
+    const cragInput = document.getElementById('fCragInput');
+    cragInput.addEventListener('focus', () => renderCragDropdown(cragInput.value));
+    cragInput.addEventListener('input', () => renderCragDropdown(cragInput.value));
+    document.getElementById('fCragDropdown').addEventListener('click', (e) => {
+      const opt = e.target.closest('[data-dd-crag]');
+      if (!opt) return;
+      state.selectedCrag = { name: opt.getAttribute('data-dd-crag'), sub: opt.getAttribute('data-dd-sub') || '' };
+      cragInput.value = state.selectedCrag.name;
+      document.getElementById('fCragDropdown').classList.remove('open');
+      renderCragPresets();
+    });
+    document.getElementById('fCragPresets').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-pick-crag]');
+      if (!btn) return;
+      state.selectedCrag = { name: btn.getAttribute('data-pick-crag'), sub: btn.getAttribute('data-pick-sub') || '' };
+      cragInput.value = state.selectedCrag.name;
+      renderCragPresets();
+    });
+    document.getElementById('fClearCragBtn').addEventListener('click', () => {
+      state.selectedCrag = null;
+      cragInput.value = '';
+      renderCragPresets();
+      cragInput.focus();
+    });
+
+    // Form problems composer
+    const probInput = document.getElementById('fProblemInput');
+    probInput.addEventListener('focus', () => renderProblemDropdown(probInput.value));
+    probInput.addEventListener('input', () => renderProblemDropdown(probInput.value));
+    probInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addProblemFromInput(); }
+    });
+    document.getElementById('addProblemBtn').addEventListener('click', addProblemFromInput);
+    document.getElementById('fProblemDropdown').addEventListener('click', (e) => {
+      const opt = e.target.closest('[data-dd-prob]');
+      if (!opt) return;
+      const p = opt.getAttribute('data-dd-prob');
+      if (!state.formProblems.some((x) => x.toLowerCase() === p.toLowerCase())) state.formProblems.push(p);
+      probInput.value = '';
+      document.getElementById('fProblemDropdown').classList.remove('open');
+      renderAddedProblems();
+    });
+    document.getElementById('addedProblemsBox').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-rm-prob]');
+      if (!btn) return;
+      state.formProblems.splice(Number(btn.getAttribute('data-rm-prob')), 1);
+      renderAddedProblems();
+    });
+
+    // Form styles multi-select
+    document.getElementById('stylePicker').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-style]');
+      if (!btn) return;
+      const s = btn.getAttribute('data-style');
+      if (state.formStyles.includes(s)) state.formStyles = state.formStyles.filter((x) => x !== s);
+      else state.formStyles.push(s);
+      renderStyleButtons();
+    });
+
+    // Form multi group codes composer
+    const gcInput = document.getElementById('fGroupCodeInput');
+    gcInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addGroupCodeFromInput(); }
+    });
+    document.getElementById('addGroupCodeBtn').addEventListener('click', () => addGroupCodeFromInput());
+    document.getElementById('addedGroupCodesBox').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-rm-gc]');
+      if (!btn) return;
+      state.formGroupCodes.splice(Number(btn.getAttribute('data-rm-gc')), 1);
+      renderAddedGroupCodes();
+    });
+    document.getElementById('formRecentGroupsBox').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-add-rec-gc]');
+      if (!btn) return;
+      addGroupCodeFromInput(btn.getAttribute('data-add-rec-gc'));
+    });
+
+    // Close dropdowns on outside click
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#fCragSearchWrap')) document.getElementById('fCragDropdown').classList.remove('open');
+      if (!e.target.closest('#dailyOnlyBlock')) document.getElementById('fProblemDropdown').classList.remove('open');
+    });
+
+    // Submit form
+    document.getElementById('entryForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      // Auto-commit any text left in the problem or group code inputs
+      if (state.formType === 'daily' && document.getElementById('fProblemInput').value.trim()) {
+        addProblemFromInput();
+      }
+      if (document.getElementById('fGroupCodeInput').value.trim()) {
+        addGroupCodeFromInput();
+      }
+
+      const errEl = document.getElementById('formError');
+      errEl.style.display = 'none';
+      const showErr = (msg) => {
+        errEl.textContent = msg;
+        errEl.style.display = 'block';
+        errEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        showToast(msg);
+      };
+
+      const climberName = document.getElementById('fName').value.trim();
+      const crag = (state.selectedCrag && state.selectedCrag.name) ? state.selectedCrag.name : cragInput.value.trim();
+      const passcode = document.getElementById('fPasscode').value.trim();
+      const groupCodes = state.formGroupCodes.slice();
+
+      if (!climberName) return showErr(t('errNameRequired'));
+      if (!crag) return showErr(t('errCragRequired'));
+      if (!groupCodes.length) return showErr(t('errGroupRequired'));
+      if (passcode.length < 3) return showErr(t('errPasscodeShort'));
+      if (groupCodes.some((c) => c.toLowerCase() === passcode.toLowerCase())) {
+        return showErr(t('errPasscodeSameAsGroup'));
+      }
+
+      const isTrip = state.formType === 'trip';
+      let endpoint = '/api/trips';
+      let payload = {
+        climber_name: climberName,
+        crag,
+        styles: state.formStyles,
+        notes: document.getElementById('fNotes').value.trim(),
+        contact: document.getElementById('fContact').value.trim(),
+        group_codes: groupCodes,
+        passcode
+      };
+
+      if (isTrip) {
+        const startDate = document.getElementById('fStartDate').value;
+        const endDate = document.getElementById('fEndDate').value;
+        if (!startDate || !endDate || endDate < startDate) return showErr(t('errDatesInvalid'));
+        if (!state.formStyles.length) return showErr(t('errStyleRequired'));
+        payload.start_date = startDate;
+        payload.end_date = endDate;
+      } else {
+        endpoint = '/api/daily';
+        const sessionDate = document.getElementById('fSessionDate').value;
+        if (!sessionDate) return showErr(t('errDatesInvalid'));
+        if (!state.formProblems.length) return showErr(t('errProblemRequired'));
+        payload.session_date = sessionDate;
+        payload.sector = document.getElementById('fSector').value.trim();
+        payload.start_time = document.getElementById('fStartTime').value.trim();
+        payload.problems = state.formProblems.slice();
+      }
+
+      const btn = document.getElementById('formSubmitBtn');
+      btn.disabled = true;
+      btn.textContent = t('submittingBtn');
+
+      try {
+        const created = await api(endpoint, { method: 'POST', body: JSON.stringify(payload) });
+        groupCodes.forEach(rememberGroup);
+        showToast(t('toastCreated'));
+        state.activePasscode = passcode;
+        if (isTrip) {
+          state.personalTrips = [{ trip: created.trip, overlaps: created.overlaps || [] }];
+          state.personalDaily = [];
+        } else {
+          state.personalDaily = [{ plan: created.plan, matches: created.matches || [] }];
+          state.personalTrips = [];
+        }
+        switchView('personal');
+        // Refresh full personal entries under this passcode in background
+        api('/api/lookup', { method: 'POST', body: JSON.stringify({ code: passcode }) })
+          .then((res) => {
+            if (state.activePasscode === passcode && res.mode === 'personal') {
+              state.personalTrips = res.trips || [];
+              state.personalDaily = res.daily_plans || [];
+              if (state.view === 'personal') renderPersonalView();
+            }
+          }).catch(() => {});
+      } catch (err) {
+        showErr(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = t(isTrip ? 'submitTripBtn' : 'submitDailyBtn');
+      }
+    });
+
+    // Modal close
+    document.querySelectorAll('[data-close-modal]').forEach((b) => {
+      b.addEventListener('click', () => document.getElementById(b.getAttribute('data-close-modal')).classList.remove('open'));
+    });
+    document.getElementById('manageModal').addEventListener('click', (e) => {
+      if (e.target.id === 'manageModal') e.target.classList.remove('open');
+    });
+  }
+
+  bindEvents();
+  applyI18n();
+  loadSuggestions();
+})();
