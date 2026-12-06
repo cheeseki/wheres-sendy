@@ -522,6 +522,14 @@
               `;
             }).join('')}
           </div>
+          <div class="org-card-add-row">
+            <button
+              type="button"
+              class="org-add-btn"
+              data-add-problem-date="${escapeHtml(b.session_date)}"
+              data-add-problem-crag="${escapeHtml(b.crag)}"
+            >${escapeHtml(t('addProblemHereBtn', { date: fmtShort(b.session_date), crag: b.crag }))}</button>
+          </div>
         </section>
       `;
     }).join('') + `<div class="org-hint">${escapeHtml(t('tapPersonHint'))}</div>`;
@@ -543,6 +551,117 @@
         });
       });
     });
+
+    container.querySelectorAll('[data-add-problem-date]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        openQuickAddProblemModal({
+          sessionDate: btn.getAttribute('data-add-problem-date'),
+          crag: btn.getAttribute('data-add-problem-crag')
+        });
+      });
+    });
+  }
+
+  function openQuickAddProblemModal({ sessionDate, crag }) {
+    const modal = document.getElementById('manageModal');
+    modal.querySelector('.modal-header h3').textContent = t('addProblemHereTitle');
+    const body = document.getElementById('manageModalBody');
+
+    body.innerHTML = `
+      <p style="margin:0 0 14px;font-size:13px;color:var(--text-muted);">
+        📅 ${escapeHtml(t('joinProblemSub', { date: fmtShort(sessionDate), crag, group: state.activeGroupCode }))}
+      </p>
+      <form id="quickAddProblemForm" novalidate>
+        <div class="field">
+          <label for="qaProblems">${escapeHtml(t('fieldProblems'))}</label>
+          <input id="qaProblems" type="text" maxlength="240" autocomplete="off" placeholder="${escapeHtml(t('addProblemHerePh'))}" />
+        </div>
+        <div class="field">
+          <label for="qaName">${escapeHtml(t('fieldClimberName'))}</label>
+          <input id="qaName" type="text" maxlength="50" value="${escapeHtml(state.savedName)}" placeholder="${escapeHtml(t('fieldClimberNamePh'))}" />
+        </div>
+        <div class="field">
+          <label for="qaNotes">${escapeHtml(t('fieldNotes'))}</label>
+          <input id="qaNotes" type="text" maxlength="300" placeholder="${escapeHtml(t('fieldNotesDailyPh'))}" />
+        </div>
+        <div id="qaError" class="form-error"></div>
+        <button type="submit" id="qaSubmitBtn" class="btn btn-primary">${escapeHtml(t('addProblemHereBtnSubmit', { date: fmtShort(sessionDate) }))}</button>
+      </form>
+    `;
+
+    const errEl = document.getElementById('qaError');
+    const showErr = (msg) => { errEl.textContent = msg; errEl.style.display = 'block'; };
+
+    document.getElementById('quickAddProblemForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errEl.style.display = 'none';
+      const rawProbs = document.getElementById('qaProblems').value;
+      const newProbs = rawProbs.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
+      const name = document.getElementById('qaName').value.trim();
+      const notes = document.getElementById('qaNotes').value.trim();
+
+      if (!newProbs.length) return showErr(t('errProblemRequired'));
+      if (!name) return showErr(t('errNameRequired'));
+
+      const btn = document.getElementById('qaSubmitBtn');
+      btn.disabled = true;
+      btn.textContent = t('submittingBtn');
+
+      try {
+        state.savedName = name;
+        localStorage.setItem('sendy_my_name', name);
+
+        const existingPlan = state.groupDaily.find(
+          (p) => !p.has_passcode &&
+                 p.climber_name.toLowerCase() === name.toLowerCase() &&
+                 p.session_date === sessionDate &&
+                 p.crag.toLowerCase() === crag.toLowerCase()
+        );
+
+        let mergedExisting = false;
+        if (existingPlan) {
+          const probs = Array.isArray(existingPlan.problems) ? [...existingPlan.problems] : [];
+          newProbs.forEach((np) => {
+            if (!probs.some((x) => x.toLowerCase() === np.toLowerCase())) probs.push(np);
+          });
+          await api(`/api/daily/${existingPlan.id}`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              group_code: state.activeGroupCode,
+              problems: probs,
+              notes: notes || existingPlan.notes
+            })
+          });
+          mergedExisting = true;
+        } else {
+          await api('/api/daily', {
+            method: 'POST',
+            body: JSON.stringify({
+              climber_name: name,
+              session_date: sessionDate,
+              crag,
+              problems: newProbs,
+              styles: ['boulder'],
+              notes,
+              group_codes: [state.activeGroupCode],
+              passcode: ''
+            })
+          });
+        }
+
+        modal.classList.remove('open');
+        showToast(t(mergedExisting ? 'toastAddedToExisting' : 'toastCreated'));
+        await openByCode(state.activeGroupCode);
+      } catch (err) {
+        showErr(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = t('addProblemHereBtnSubmit', { date: fmtShort(sessionDate) });
+      }
+    });
+
+    modal.classList.add('open');
+    setTimeout(() => document.getElementById('qaProblems')?.focus(), 50);
   }
 
   function openQuickJoinProblemModal({ problem, sessionDate, crag }) {
