@@ -26,6 +26,35 @@ const CRAG_CATALOG = [
 ];
 
 let initPromise = null;
+let lastPurgeAt = 0;
+
+async function purgeExpired(db, force = false) {
+  const now = Date.now();
+  if (!force && now - lastPurgeAt < 60000) return;
+  lastPurgeAt = now;
+  const cutoff = todayCutoffIso();
+  await db.prepare('DELETE FROM trip_groups WHERE trip_id IN (SELECT id FROM trips WHERE end_date < ?)').bind(cutoff).run();
+  await db.prepare('DELETE FROM trips WHERE end_date < ?').bind(cutoff).run();
+  await db.prepare('DELETE FROM daily_groups WHERE plan_id IN (SELECT id FROM daily_plans WHERE session_date < ?)').bind(cutoff).run();
+  await db.prepare('DELETE FROM daily_plans WHERE session_date < ?').bind(cutoff).run();
+}
+
+async function findTakenGroupCode(db, newCodes) {
+  const codes = cleanGroupCodes(newCodes);
+  if (!codes.length) return null;
+  await purgeExpired(db, true);
+  for (const gc of codes) {
+    const norm = normalizeGroup(gc);
+    const [tRow, dRow] = await Promise.all([
+      db.prepare('SELECT COUNT(*) AS c FROM trip_groups WHERE group_code_normalized = ?').bind(norm).first(),
+      db.prepare('SELECT COUNT(*) AS c FROM daily_groups WHERE group_code_normalized = ?').bind(norm).first()
+    ]);
+    if ((tRow && Number(tRow.c) > 0) || (dRow && Number(dRow.c) > 0)) {
+      return gc;
+    }
+  }
+  return null;
+}
 
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -555,6 +584,7 @@ async function handleApi(request, env) {
     return jsonResponse({ error: 'Database binding (DB) is not configured yet.' }, 500);
   }
   await ensureInitialized(env.DB);
+  await purgeExpired(env.DB);
 
   if (method === 'GET' && path === '/suggestions') {
     const gc = url.searchParams.get('group_code') || '';
@@ -655,6 +685,21 @@ async function handleApi(request, env) {
     const errors = validateTrip(data, false);
     if (errors.length) return jsonResponse({ errors, error: errors[0] }, 400);
 
+    const newCodes = Array.isArray(data.new_group_codes)
+      ? data.new_group_codes
+      : (data.group_mode === 'create' ? data.group_codes : []);
+    const taken = await findTakenGroupCode(env.DB, newCodes);
+    if (taken) {
+      return jsonResponse(
+        {
+          error_code: 'GROUP_CODE_TAKEN',
+          group_code: taken,
+          error: `Group code "${taken}" is already active. Please choose another code, or switch to "Join Existing Group".`
+        },
+        409
+      );
+    }
+
     const id = randomHex(6);
     const now = new Date().toISOString();
     const crag = String(data.crag).trim();
@@ -690,6 +735,21 @@ async function handleApi(request, env) {
     if (!data) return jsonResponse({ error: 'Invalid JSON body.' }, 400);
     const errors = validateDaily(data, false);
     if (errors.length) return jsonResponse({ errors, error: errors[0] }, 400);
+
+    const newCodes = Array.isArray(data.new_group_codes)
+      ? data.new_group_codes
+      : (data.group_mode === 'create' ? data.group_codes : []);
+    const taken = await findTakenGroupCode(env.DB, newCodes);
+    if (taken) {
+      return jsonResponse(
+        {
+          error_code: 'GROUP_CODE_TAKEN',
+          group_code: taken,
+          error: `Group code "${taken}" is already active. Please choose another code, or switch to "Join Existing Group".`
+        },
+        409
+      );
+    }
 
     const id = randomHex(6);
     const now = new Date().toISOString();

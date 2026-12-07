@@ -18,7 +18,8 @@
     selectedCrag: null,
     formStyles: ['boulder'],
     formProblems: [],
-    formGroupCodes: [],
+    formGroupCodes: [], // array of { code, mode: 'create' | 'join' }
+    formGroupMode: 'create',
     // Group board state
     activeGroupCode: '',
     groupTab: 'trips',
@@ -111,6 +112,7 @@
     if (!res.ok) {
       const err = new Error(data.error || t('errGeneric'));
       err.status = res.status;
+      err.data = data;
       throw err;
     }
     return data;
@@ -653,7 +655,11 @@
         showToast(t(mergedExisting ? 'toastAddedToExisting' : 'toastCreated'));
         await openByCode(state.activeGroupCode);
       } catch (err) {
-        showErr(err.message);
+        if (err.data && err.data.error_code === 'GROUP_CODE_TAKEN') {
+          showErr(t('errGroupCodeTaken', { code: err.data.group_code || '' }));
+        } else {
+          showErr(err.message);
+        }
       } finally {
         btn.disabled = false;
         btn.textContent = t('addProblemHereBtnSubmit', { date: fmtShort(sessionDate) });
@@ -749,7 +755,11 @@
         showToast(t(mergedExisting ? 'toastAddedToExisting' : 'toastJoined'));
         await openByCode(state.activeGroupCode);
       } catch (err) {
-        showErr(err.message);
+        if (err.data && err.data.error_code === 'GROUP_CODE_TAKEN') {
+          showErr(t('errGroupCodeTaken', { code: err.data.group_code || '' }));
+        } else {
+          showErr(err.message);
+        }
       } finally {
         btn.disabled = false;
         btn.textContent = t('joinProblemBtn');
@@ -849,7 +859,11 @@
         showToast(t('toastJoined'));
         await openByCode(state.activeGroupCode);
       } catch (err) {
-        showErr(err.message);
+        if (err.data && err.data.error_code === 'GROUP_CODE_TAKEN') {
+          showErr(t('errGroupCodeTaken', { code: err.data.group_code || '' }));
+        } else {
+          showErr(err.message);
+        }
       } finally {
         btn.disabled = false;
         btn.textContent = t('joinTripBtn');
@@ -1246,28 +1260,36 @@
     `).join('');
   }
 
-  function addGroupCodeFromInput(explicit = null) {
+  function setSendyGroupMode(mode) {
+    state.formGroupMode = mode === 'join' ? 'join' : 'create';
+    document.querySelectorAll('#sendyGroupModeToggle [data-sendy-gmode]').forEach((b) =>
+      b.classList.toggle('active', b.getAttribute('data-sendy-gmode') === state.formGroupMode)
+    );
+  }
+
+  function addGroupCodeFromInput(explicit = null, explicitMode = null) {
     const inp = document.getElementById('fGroupCodeInput');
     const raw = explicit !== null ? explicit : inp.value;
+    const mode = explicitMode || state.formGroupMode;
     const parts = raw.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
     parts.forEach((c) => {
-      if (!state.formGroupCodes.some((x) => x.toLowerCase() === c.toLowerCase())) {
-        state.formGroupCodes.push(c);
+      if (!state.formGroupCodes.some((x) => x.code.toLowerCase() === c.toLowerCase())) {
+        state.formGroupCodes.push({ code: c, mode });
       }
     });
     if (explicit === null) inp.value = '';
     renderAddedGroupCodes();
-    if (state.formGroupCodes.length) loadSuggestions(state.formGroupCodes[0]);
+    if (state.formGroupCodes.length) loadSuggestions(state.formGroupCodes[0].code);
   }
 
   function renderAddedGroupCodes() {
     const box = document.getElementById('addedGroupCodesBox');
-    box.innerHTML = state.formGroupCodes.map((c, i) => `
-      <span class="added-chip">🔒 ${escapeHtml(c)} <button type="button" data-rm-gc="${i}">×</button></span>
+    box.innerHTML = state.formGroupCodes.map((item, i) => `
+      <span class="added-chip">${item.mode === 'create' ? '✨' : '👥'} ${escapeHtml(item.code)} <button type="button" data-rm-gc="${i}">×</button></span>
     `).join('');
 
     const recBox = document.getElementById('formRecentGroupsBox');
-    const remaining = state.recentGroups.filter((r) => !state.formGroupCodes.some((x) => x.toLowerCase() === r.toLowerCase()));
+    const remaining = state.recentGroups.filter((r) => !state.formGroupCodes.some((x) => x.code.toLowerCase() === r.toLowerCase()));
     recBox.innerHTML = remaining.map((r) =>
       `<button type="button" class="quick-pill" data-add-rec-gc="${escapeHtml(r)}">＋ ${escapeHtml(r)}</button>`
     ).join('');
@@ -1281,7 +1303,8 @@
     state.selectedCrag = null;
     state.formStyles = ['boulder'];
     state.formProblems = [];
-    state.formGroupCodes = presetGroup ? [presetGroup] : [];
+    state.formGroupCodes = presetGroup ? [{ code: presetGroup, mode: 'join' }] : [];
+    setSendyGroupMode(presetGroup ? 'join' : 'create');
     document.getElementById('fStartDate').value = isoDateOffset(2);
     document.getElementById('fEndDate').value = isoDateOffset(6);
     document.getElementById('fSessionDate').value = isoDateOffset(1);
@@ -1568,6 +1591,12 @@
     });
 
     // Form multi group codes composer
+    document.getElementById('sendyGroupModeToggle').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-sendy-gmode]');
+      if (!btn) return;
+      setSendyGroupMode(btn.getAttribute('data-sendy-gmode'));
+    });
+
     const gcInput = document.getElementById('fGroupCodeInput');
     gcInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addGroupCodeFromInput(); }
@@ -1582,7 +1611,7 @@
     document.getElementById('formRecentGroupsBox').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-add-rec-gc]');
       if (!btn) return;
-      addGroupCodeFromInput(btn.getAttribute('data-add-rec-gc'));
+      addGroupCodeFromInput(btn.getAttribute('data-add-rec-gc'), 'join');
     });
 
     // Close dropdowns on outside click
@@ -1614,7 +1643,8 @@
       const climberName = document.getElementById('fName').value.trim();
       const crag = (state.selectedCrag && state.selectedCrag.name) ? state.selectedCrag.name : cragInput.value.trim();
       const passcode = document.getElementById('fPasscode').value.trim();
-      const groupCodes = state.formGroupCodes.slice();
+      const groupCodes = state.formGroupCodes.map((x) => x.code);
+      const newGroupCodes = state.formGroupCodes.filter((x) => x.mode === 'create').map((x) => x.code);
 
       if (!climberName) return showErr(t('errNameRequired'));
       if (!crag) return showErr(t('errCragRequired'));
@@ -1632,6 +1662,7 @@
         styles: state.formStyles,
         notes: document.getElementById('fNotes').value.trim(),
         group_codes: groupCodes,
+        new_group_codes: newGroupCodes,
         passcode
       };
 
@@ -1685,7 +1716,11 @@
           await openByCode(groupCodes[0]);
         }
       } catch (err) {
-        showErr(err.message);
+        if (err.data && err.data.error_code === 'GROUP_CODE_TAKEN') {
+          showErr(t('errGroupCodeTaken', { code: err.data.group_code || '' }));
+        } else {
+          showErr(err.message);
+        }
       } finally {
         btn.disabled = false;
         btn.textContent = t(isTrip ? 'submitTripBtn' : 'submitDailyBtn');

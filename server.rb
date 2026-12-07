@@ -80,6 +80,29 @@ class SendyDB
     (Time.now.utc - 86_400).strftime('%Y-%m-%d')
   end
 
+  def purge_expired!
+    cutoff = sql_str(today_cutoff_iso)
+    exec_sql(<<~SQL)
+      DELETE FROM trip_groups WHERE trip_id IN (SELECT id FROM trips WHERE end_date < #{cutoff});
+      DELETE FROM trips WHERE end_date < #{cutoff};
+      DELETE FROM daily_groups WHERE plan_id IN (SELECT id FROM daily_plans WHERE session_date < #{cutoff});
+      DELETE FROM daily_plans WHERE session_date < #{cutoff};
+    SQL
+  end
+
+  def find_taken_group_code(new_codes)
+    codes = clean_group_codes(new_codes)
+    return nil if codes.empty?
+    purge_expired!
+    codes.each do |gc|
+      norm = sql_str(normalize_group(gc))
+      tc = exec_sql("SELECT COUNT(*) AS c FROM trip_groups WHERE group_code_normalized = #{norm};", json_output: true).first['c'].to_i
+      dc = exec_sql("SELECT COUNT(*) AS c FROM daily_groups WHERE group_code_normalized = #{norm};", json_output: true).first['c'].to_i
+      return gc if tc > 0 || dc > 0
+    end
+    nil
+  end
+
   def init_schema
     exec_sql(<<~SQL)
       PRAGMA journal_mode = WAL;
@@ -417,8 +440,21 @@ class SendyDB
   end
 
   def create_trip(data)
+    purge_expired!
     errors = validate_trip(data, partial: false)
     return [nil, errors] unless errors.empty?
+
+    new_codes = if data['new_group_codes'].is_a?(Array)
+                  data['new_group_codes']
+                elsif data['group_mode'] == 'create'
+                  data['group_codes']
+                else
+                  []
+                end
+    taken = find_taken_group_code(new_codes)
+    if taken
+      return [:conflict, [taken, "Group code \"#{taken}\" is already active. Please choose another code, or switch to \"Join Existing Group\"."]]
+    end
 
     id = SecureRandom.hex(6)
     now = Time.now.utc.iso8601
@@ -452,8 +488,21 @@ class SendyDB
   end
 
   def create_daily(data)
+    purge_expired!
     errors = validate_daily(data, partial: false)
     return [nil, errors] unless errors.empty?
+
+    new_codes = if data['new_group_codes'].is_a?(Array)
+                  data['new_group_codes']
+                elsif data['group_mode'] == 'create'
+                  data['group_codes']
+                else
+                  []
+                end
+    taken = find_taken_group_code(new_codes)
+    if taken
+      return [:conflict, [taken, "Group code \"#{taken}\" is already active. Please choose another code, or switch to \"Join Existing Group\"."]]
+    end
 
     id = SecureRandom.hex(6)
     now = Time.now.utc.iso8601
@@ -895,9 +944,11 @@ def build_server(db, host: HOST, port: PORT)
         json_response(res, 200, { 'ok' => true, 'time' => Time.now.utc.iso8601 })
 
       when ['GET', '/suggestions']
+        db.purge_expired!
         json_response(res, 200, db.suggestions_for_group(req.query['group_code']))
 
       when ['POST', '/lookup']
+        db.purge_expired!
         data = parse_json_body(req)
         code = data && data['code'].to_s.strip
         if code.nil? || code.empty?
@@ -918,7 +969,9 @@ def build_server(db, host: HOST, port: PORT)
           next
         end
         trip, errors = db.create_trip(data)
-        if errors.any?
+        if trip == :conflict
+          json_response(res, 409, { 'error_code' => 'GROUP_CODE_TAKEN', 'group_code' => errors[0], 'error' => errors[1] })
+        elsif errors.any?
           json_response(res, 400, { 'errors' => errors, 'error' => errors.first })
         else
           pool = Array(trip['group_codes']).flat_map { |gc| db.group_trips(gc) }.uniq { |x| x['id'] }
@@ -933,7 +986,9 @@ def build_server(db, host: HOST, port: PORT)
           next
         end
         plan, errors = db.create_daily(data)
-        if errors.any?
+        if plan == :conflict
+          json_response(res, 409, { 'error_code' => 'GROUP_CODE_TAKEN', 'group_code' => errors[0], 'error' => errors[1] })
+        elsif errors.any?
           json_response(res, 400, { 'errors' => errors, 'error' => errors.first })
         else
           pool = Array(plan['group_codes']).flat_map { |gc| db.group_daily_plans(gc) }.uniq { |x| x['id'] }

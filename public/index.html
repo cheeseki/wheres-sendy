@@ -270,6 +270,10 @@
           <!-- MULTI GROUP CODES -->
           <div class="field">
             <label for="fGroupCodeInput" data-i18n="fieldGroupCodes">Group Code(s)</label>
+            <div class="preset-chips" id="sendyGroupModeToggle" style="margin-top:0;margin-bottom:8px;">
+              <button type="button" class="mini-chip active" data-sendy-gmode="create">✨ <span data-i18n="groupModeCreate">Create New Group</span></button>
+              <button type="button" class="mini-chip" data-sendy-gmode="join">👥 <span data-i18n="groupModeJoin">Join Existing Group</span></button>
+            </div>
             <div class="chip-composer-row">
               <input id="fGroupCodeInput" type="text" maxlength="40" autocomplete="off" data-i18n-placeholder="fieldGroupCodesPh" />
               <button type="button" id="addGroupCodeBtn" class="btn btn-sm btn-secondary" data-i18n="addBtn">+ Add</button>
